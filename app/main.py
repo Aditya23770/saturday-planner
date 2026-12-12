@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import agent
+from app import agent, ratelimit
 from app.config import load_settings
 from app.llm import LLMClient
 from app.schemas import PlanRequest
@@ -23,7 +23,6 @@ PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
 
 app = FastAPI(title="Saunter", docs_url=None, redoc_url=None)
 _hits: dict[str, deque] = defaultdict(deque)
-_daily: dict[str, tuple[str, int]] = {}
 
 
 def _client_ip(request: Request) -> str:
@@ -32,16 +31,6 @@ def _client_ip(request: Request) -> str:
         request.client.host if request.client else "?")
     return raw.split(",")[0].strip()
 
-
-def _over_daily(ip: str, per_day: int) -> bool:
-    today = time.strftime("%Y-%m-%d", time.gmtime())
-    day, count = _daily.get(ip, (today, 0))
-    if day != today:
-        count = 0
-    if count >= per_day:
-        return True
-    _daily[ip] = (today, count + 1)
-    return False
 
 
 def _examples() -> list[str]:
@@ -119,10 +108,12 @@ async def diag(request: Request) -> dict:
 async def plan(req: PlanRequest, request: Request):
     settings = load_settings()
     ip = _client_ip(request)
-    if _limited(ip, settings.rate_limit_per_minute):
-        return JSONResponse({"error": "That's a lot of plans in a minute. Give it a moment and try again."},
-                            status_code=429)
-    if _over_daily(ip, settings.rate_limit_per_day):
+    async with httpx.AsyncClient() as http:
+        hit = await ratelimit.check(ip, settings.rate_limit_per_minute, settings.rate_limit_per_day, http)
+    if hit == "minute":
+        return JSONResponse({"error": "That's a lot of questions in a minute. Give it a moment and try again."},
+                            status_code=429, headers={"Retry-After": "60"})
+    if hit == "day":
         return JSONResponse({"error": "You've reached today's limit. Come back tomorrow for more plans."},
                             status_code=429)
     if not (req.text.strip() or req.city or req.interests or req.mood or req.answers):

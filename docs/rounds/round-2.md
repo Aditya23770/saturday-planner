@@ -49,3 +49,11 @@ commitment and bring a second person to the product. Three ideas, one round.
 ## Tests
 - parse_range for each phrase, the horizon cap and past dates; scoring prefers the dry day and breaks ties early.
 - Agent: a range yields a `days` event before the plan, one forecast call, one event search; a pinned day yields none.
+
+## Added during the round: per-IP limits
+
+Each IP address can ask 10 questions a minute and 100 a day (the day resets at midnight India time),
+set by RATE_LIMIT_PER_MINUTE and RATE_LIMIT_PER_DAY. A question refused for the minute limit does not
+use up the day. Counts live in a Redis REST store when KV_REST_API_URL and KV_REST_API_TOKEN are set,
+so all serverless instances share them; otherwise, or if the store is slow, each instance counts on
+its own. Keys hold a hash of the IP, never the address itself.

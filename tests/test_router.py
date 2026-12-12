@@ -122,13 +122,65 @@ def test_excerpt_keeps_the_lines_with_dates_and_prices():
 def test_daily_rate_limit(monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_PER_DAY", "2")
     monkeypatch.setenv("LLM_MODEL", "")
-    from app import main
-    main._daily.clear()
-    main._hits.clear()
+    monkeypatch.delenv("KV_REST_API_URL", raising=False)
+    monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
+    from app import main, ratelimit
+    ratelimit.reset()
     client = TestClient(main.app)
     codes = [client.post("/api/plan", json={"text": "hi"}, headers={"x-forwarded-for": "9.9.9.9"}).status_code
              for _ in range(3)]
     assert codes == [200, 200, 429]
+
+
+def test_minute_limit_does_not_use_up_the_day(monkeypatch):
+    import asyncio
+    from app import ratelimit
+    monkeypatch.delenv("KV_REST_API_URL", raising=False)
+    monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
+    ratelimit.reset()
+    results = [asyncio.run(ratelimit.check("8.8.8.8", 10, 100)) for _ in range(12)]
+    assert results[:10] == [None] * 10 and results[10:] == ["minute", "minute"]
+    _, day_key = ratelimit._keys("8.8.8.8", __import__("time").time())
+    assert ratelimit._memory[day_key][1] == 10
+    assert asyncio.run(ratelimit.check("8.8.4.4", 10, 100)) is None  # other people are not affected
+
+
+def test_shared_store_counts_across_instances(monkeypatch):
+    import asyncio
+    import httpx
+    from app import ratelimit
+    counts: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer t"
+        key = __import__("json").loads(request.content)[0][1]
+        assert "9.9.9.9" not in key  # only a hash of the IP leaves the app
+        counts[key] = counts.get(key, 0) + 1
+        return httpx.Response(200, json=[{"result": counts[key]}, {"result": 1}])
+
+    monkeypatch.setenv("KV_REST_API_URL", "https://store.example")
+    monkeypatch.setenv("KV_REST_API_TOKEN", "t")
+    ratelimit.reset()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            return [await ratelimit.check("9.9.9.9", 10, 2, http) for _ in range(3)]
+    assert asyncio.run(run()) == [None, None, "day"]
+    assert not ratelimit._memory  # nothing fell back to this instance
+
+
+def test_store_down_falls_back_to_memory(monkeypatch):
+    import asyncio
+    import httpx
+    from app import ratelimit
+    monkeypatch.setenv("KV_REST_API_URL", "https://store.example")
+    monkeypatch.setenv("KV_REST_API_TOKEN", "t")
+    ratelimit.reset()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503))) as http:
+            return await ratelimit.check("7.7.7.7", 10, 100, http)
+    assert asyncio.run(run()) is None and ratelimit._memory
 
 
 def test_pages_needed_follows_the_model_then_the_interests():
