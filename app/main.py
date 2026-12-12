@@ -63,6 +63,15 @@ async def diag(request: Request) -> dict:
         day = weather.plan_date(5.5)
         await probe("weather", weather.saturday_forecast(12.9716, 77.5946, day, http))
         await probe("overpass", places.osm_places(12.9716, 77.5946, ["walks", "music"], True, "INR", http))
+        query, _ = places._query(12.9716, 77.5946, 3000, ["walks"], False)
+        for url in places.OVERPASS:
+            t = time.perf_counter()
+            try:
+                r = await http.post(url, data={"data": query}, headers={"User-Agent": places.USER_AGENT}, timeout=12)
+                out[url] = {"status": r.status_code, "ms": int((time.perf_counter() - t) * 1000),
+                            "type": r.headers.get("content-type"), "head": r.text[:200]}
+            except Exception as exc:
+                out[url] = {"error": repr(exc)[:200]}
         await probe("events", events.search_events("Bangalore", ["music"], day.isoformat(), "INR", [],
                                                    settings.firecrawl_api_key, settings.search_api_key, http))
     return out
