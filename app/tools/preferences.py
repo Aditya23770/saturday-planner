@@ -563,8 +563,10 @@ def quick_questions(req: PlanRequest, prefs: Preferences, m: dict) -> list[Quest
     """The model's questions when it has any (at most 3, each with tap answers and a way out), plus the one
     the rules always ask when it matters: whether a long day could mean leaving the city."""
     out: list[Question] = []
-    # The model may ask only when the message is thin: it gives at most one of budget and time.
-    given = bool(parse_budget(req.text)[0] or req.budget) + bool(parse_hours(req.text) or req.available_time)
+    # The model may ask only when the message is thin: it gives at most one of budget and time. Either reader
+    # counts, so a bare "2500" the rules miss but the model reads still counts as a budget.
+    given = (bool(parse_budget(req.text)[0] or req.budget or m.get("budget"))
+             + bool(parse_hours(req.text) or req.available_time or m.get("hours")))
     raw = m.get("ask") if isinstance(m.get("ask"), list) and given <= 1 else []
     for q in raw[:3]:
         if not isinstance(q, dict):

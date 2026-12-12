@@ -63,11 +63,11 @@ async def geocode(city: str, http: httpx.AsyncClient) -> dict | None:
         timeout=6,
     )
     response.raise_for_status()
-    rows = response.json()
+    from app.contracts import GeocodeRow, valid_rows
+    rows = valid_rows(GeocodeRow, response.json(), "geocode")
     if not rows:
         return None
-    row = rows[0]
-    return {"name": city, "lat": float(row["lat"]), "lon": float(row["lon"]), "source": "nominatim"}
+    return {"name": city, "lat": rows[0]["lat"], "lon": rows[0]["lon"], "source": "nominatim"}
 
 
 def haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:

@@ -105,6 +105,12 @@ def score(case, events):
     return checks, route
 
 
+def blocking(events):
+    """The error-level issue codes on the plan, so a live log says why a plan failed."""
+    plan = next((e["plan"] for e in events if e["type"] == "plan"), {})
+    return [i["code"] for i in plan.get("issues", []) if i["severity"] == "error"]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url")
@@ -148,7 +154,8 @@ def main():
         report.append({"id": case["id"], "text": case["text"], "route": route, "passed": ok,
                        "failed": [k for k, v in checks.items() if not v], "seconds": round(time.time() - t0, 1)})
         print(f"{'PASS' if ok else 'FAIL'} {case['id']} {route:12} {case['text'][:60]}"
-              + ("" if ok else f"  failed: {', '.join(k for k, v in checks.items() if not v)}"))
+              + ("" if ok else f"  failed: {', '.join(k for k, v in checks.items() if not v)}")
+              + ("" if checks.get("no_blocking_issue", True) else f"  issues: {', '.join(blocking(events))}"))
 
     run = [r for r in report if "passed" in r]
     passed = sum(r["passed"] for r in run)
