@@ -86,15 +86,19 @@ class FakeLLM:
         self.replies = list(replies or [])
         self.fail = fail
         self.seen: list[str] = []
+        self.systems: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         system = body["messages"][0]["content"]
         self.seen.append(body["messages"][1]["content"])
+        self.systems.append(system)
         if self.fail:
             return httpx.Response(503)
         if "Read the latest user message" in system:
-            content = json.dumps(self.parse)
+            # a list of router answers plays them in order (the last one repeats)
+            parse = (self.parse.pop(0) if len(self.parse) > 1 else self.parse[0]) if isinstance(self.parse, list) else self.parse
+            content = json.dumps(parse)
         else:
             content = json.dumps(self.replies.pop(0) if self.replies else {"stops": []})
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}],

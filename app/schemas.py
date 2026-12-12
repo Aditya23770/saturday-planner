@@ -70,6 +70,7 @@ class Preferences(BaseModel):
     web_pages: int | None = None  # 0..3 pages of fresh web context the model asked for; None means the default
     people: int = 1              # how many are going; the budget is the total for all of them
     kids: bool = False           # children are coming
+    trip: str = ""               # "", "city", "day_trip" or "weekend"
 
 
 class Question(BaseModel):
@@ -125,7 +126,22 @@ class Issue(BaseModel):
     message: str
 
 
+class TripInfo(BaseModel):
+    """Getting to a destination outside the city and back. Costs are typical, for the whole group."""
+
+    destination: str
+    km: int = 0
+    drive_min: int = 0          # one way
+    travel_cost: float = 0      # there and back
+    stay_cost: float = 0        # all nights
+    nights: int = 0
+    leave_at: str = ""          # HH:MM to set off from home
+    back_by: str = ""           # HH:MM home again
+    note: str = ""
+
+
 class Plan(BaseModel):
+    label: str = ""           # what sets this option apart: "Easy and close", "Nandi Hills day trip"
     title: str = ""
     summary: str = ""
     stops: list[Stop] = Field(default_factory=list)
@@ -141,6 +157,8 @@ class Plan(BaseModel):
     people: int = 1
     leave_by: str = ""        # HH:MM to leave home, when we know where home is
     first_leg_min: int = 0
+    trip: TripInfo | None = None
+    extra_days: list["Plan"] = Field(default_factory=list)   # day two of a weekend away
 
 
 class Route(BaseModel):
@@ -152,6 +170,7 @@ class Route(BaseModel):
     reply: str = ""            # what to say for help, chat, out of scope or unsafe; a one-line note for partial
     edit: str = ""             # the change asked for, in plain words, when intent is edit
     left_out: str = ""         # for partial scope: the part we won't do
+    status: str = ""           # one plain line for the loader, written by the model
 
 
 PlanRequest.model_rebuild()

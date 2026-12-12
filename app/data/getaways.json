@@ -1,0 +1,1438 @@
+{
+ "Bangalore": [
+  {
+   "id": "nandi",
+   "name": "Nandi Hills",
+   "lat": 13.3702,
+   "lon": 77.6835,
+   "km": 60,
+   "drive_h": 1.5,
+   "kind": "hills",
+   "best_for": [
+    "walks",
+    "nature",
+    "views",
+    "sunrise"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "Nandi Hills viewpoint",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 50,
+     "indoor": false
+    },
+    {
+     "name": "Bhoga Nandeeshwara Temple",
+     "category": "temple",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Tipu's Drop walk",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Hill-top cafe at Nandi",
+     "category": "cafe",
+     "kind": "food",
+     "minutes": 45,
+     "cost": 250,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "mysuru",
+   "name": "Mysuru",
+   "lat": 12.2958,
+   "lon": 76.6394,
+   "km": 145,
+   "drive_h": 3.0,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "art",
+    "food",
+    "shopping"
+   ],
+   "stay": 2500,
+   "spots": [
+    {
+     "name": "Mysore Palace",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 120,
+     "cost": 120,
+     "indoor": true
+    },
+    {
+     "name": "Devaraja Market",
+     "category": "market",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Chamundi Hill",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 75,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Mylari Hotel for dosa",
+     "category": "veg_restaurant",
+     "kind": "food",
+     "minutes": 45,
+     "cost": 150,
+     "indoor": true
+    },
+    {
+     "name": "Jaganmohan Palace Art Gallery",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 120,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "srirangapatna",
+   "name": "Srirangapatna",
+   "lat": 12.4216,
+   "lon": 76.693,
+   "km": 125,
+   "drive_h": 2.5,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "walks",
+    "nature"
+   ],
+   "stay": 2200,
+   "spots": [
+    {
+     "name": "Daria Daulat Bagh",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 30,
+     "indoor": true
+    },
+    {
+     "name": "Ranganathittu Bird Sanctuary",
+     "category": "park",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 100,
+     "indoor": false
+    },
+    {
+     "name": "Ranganathaswamy Temple",
+     "category": "temple",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Riverside lunch at Srirangapatna",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 350,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "coorg",
+   "name": "Coorg (Madikeri)",
+   "lat": 12.4244,
+   "lon": 75.7382,
+   "km": 250,
+   "drive_h": 5.5,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "walks",
+    "coffee",
+    "food"
+   ],
+   "stay": 3500,
+   "spots": [
+    {
+     "name": "Abbey Falls",
+     "category": "waterfall",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 30,
+     "indoor": false
+    },
+    {
+     "name": "Raja's Seat",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 10,
+     "indoor": false
+    },
+    {
+     "name": "Coffee estate walk",
+     "category": "farm",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 500,
+     "indoor": false
+    },
+    {
+     "name": "Coorgi lunch in Madikeri",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 400,
+     "indoor": true
+    },
+    {
+     "name": "Namdroling Monastery",
+     "category": "temple",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "ooty",
+   "name": "Ooty",
+   "lat": 11.4102,
+   "lon": 76.695,
+   "km": 270,
+   "drive_h": 6.0,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "walks",
+    "views",
+    "family"
+   ],
+   "stay": 3500,
+   "spots": [
+    {
+     "name": "Government Botanical Garden",
+     "category": "garden",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 50,
+     "indoor": false
+    },
+    {
+     "name": "Ooty Lake boating",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 200,
+     "indoor": false
+    },
+    {
+     "name": "Doddabetta Peak",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 10,
+     "indoor": false
+    },
+    {
+     "name": "Nilgiri tea factory",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 50,
+     "indoor": true
+    },
+    {
+     "name": "Bakery lunch on Commercial Road",
+     "category": "cafe",
+     "kind": "food",
+     "minutes": 45,
+     "cost": 300,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "chikmagalur",
+   "name": "Chikmagalur",
+   "lat": 13.3153,
+   "lon": 75.7754,
+   "km": 245,
+   "drive_h": 5.0,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "walks",
+    "coffee",
+    "views"
+   ],
+   "stay": 3200,
+   "spots": [
+    {
+     "name": "Mullayanagiri trek",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 150,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Hirekolale Lake",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Coffee Museum",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 20,
+     "indoor": true
+    },
+    {
+     "name": "Malnad lunch in town",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 350,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "kabini",
+   "name": "Kabini",
+   "lat": 11.9447,
+   "lon": 76.3459,
+   "km": 210,
+   "drive_h": 4.5,
+   "kind": "wildlife",
+   "best_for": [
+    "nature",
+    "wildlife",
+    "family"
+   ],
+   "stay": 6000,
+   "spots": [
+    {
+     "name": "Jungle safari (Forest Dept)",
+     "category": "park",
+     "kind": "activity",
+     "minutes": 180,
+     "cost": 1500,
+     "indoor": false
+    },
+    {
+     "name": "Kabini backwater walk",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Resort lunch at Kabini",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 600,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "pondicherry",
+   "name": "Pondicherry",
+   "lat": 11.9416,
+   "lon": 79.8083,
+   "km": 310,
+   "drive_h": 6.5,
+   "kind": "beach",
+   "best_for": [
+    "food",
+    "walks",
+    "beach",
+    "art",
+    "history"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "White Town heritage walk",
+     "category": "walk",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Promenade Beach",
+     "category": "beach",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Auroville visitor centre",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": true
+    },
+    {
+     "name": "French cafe lunch",
+     "category": "cafe",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 600,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "hampi",
+   "name": "Hampi",
+   "lat": 15.335,
+   "lon": 76.46,
+   "km": 340,
+   "drive_h": 7.0,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "walks",
+    "art"
+   ],
+   "stay": 2000,
+   "spots": [
+    {
+     "name": "Virupaksha Temple",
+     "category": "temple",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Vittala Temple and stone chariot",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 120,
+     "cost": 40,
+     "indoor": false
+    },
+    {
+     "name": "Hemakuta Hill sunset",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Mango Tree style lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 350,
+     "indoor": true
+    }
+   ]
+  }
+ ],
+ "Mumbai": [
+  {
+   "id": "lonavala",
+   "name": "Lonavala",
+   "lat": 18.7546,
+   "lon": 73.4062,
+   "km": 83,
+   "drive_h": 2.0,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "walks",
+    "views",
+    "food"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "Tiger's Leap viewpoint",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Bhushi Dam",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Karla Caves",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 25,
+     "indoor": false
+    },
+    {
+     "name": "Chikki and vada pav stop",
+     "category": "cafe",
+     "kind": "food",
+     "minutes": 30,
+     "cost": 150,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "alibaug",
+   "name": "Alibaug",
+   "lat": 18.6414,
+   "lon": 72.8722,
+   "km": 95,
+   "drive_h": 2.5,
+   "kind": "beach",
+   "best_for": [
+    "beach",
+    "food",
+    "history"
+   ],
+   "stay": 3500,
+   "spots": [
+    {
+     "name": "Alibaug Beach",
+     "category": "beach",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Kolaba Fort (low tide)",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Konkani seafood lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 500,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "matheran",
+   "name": "Matheran",
+   "lat": 18.9866,
+   "lon": 73.2707,
+   "km": 80,
+   "drive_h": 2.5,
+   "kind": "hills",
+   "best_for": [
+    "walks",
+    "nature",
+    "views"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "Panorama Point",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Charlotte Lake",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Toy train ride",
+     "category": "activity",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 100,
+     "indoor": false
+    },
+    {
+     "name": "Market lunch in Matheran",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 350,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "igatpuri",
+   "name": "Igatpuri",
+   "lat": 19.6956,
+   "lon": 73.5633,
+   "km": 120,
+   "drive_h": 2.5,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "walks",
+    "wellness"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "Vihigaon waterfall",
+     "category": "waterfall",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Camel Valley viewpoint",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Dhaba lunch on the highway",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 45,
+     "cost": 300,
+     "indoor": true
+    }
+   ]
+  }
+ ],
+ "Pune": [
+  {
+   "id": "sinhagad",
+   "name": "Sinhagad Fort",
+   "lat": 18.3664,
+   "lon": 73.7559,
+   "km": 35,
+   "drive_h": 1.2,
+   "kind": "heritage",
+   "best_for": [
+    "walks",
+    "history",
+    "views",
+    "food"
+   ],
+   "stay": 2500,
+   "spots": [
+    {
+     "name": "Sinhagad Fort walk",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 120,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Kalyan Darwaja viewpoint",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 30,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Pithla bhakri at the top",
+     "category": "veg_restaurant",
+     "kind": "food",
+     "minutes": 45,
+     "cost": 200,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "lonavala_p",
+   "name": "Lonavala",
+   "lat": 18.7546,
+   "lon": 73.4062,
+   "km": 65,
+   "drive_h": 1.7,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "walks",
+    "views",
+    "food"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "Tiger's Leap viewpoint",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Lohagad Fort",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 120,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Karla Caves",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 25,
+     "indoor": false
+    },
+    {
+     "name": "Chikki and vada pav stop",
+     "category": "cafe",
+     "kind": "food",
+     "minutes": 30,
+     "cost": 150,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "panchgani",
+   "name": "Panchgani",
+   "lat": 17.925,
+   "lon": 73.801,
+   "km": 100,
+   "drive_h": 2.5,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "views",
+    "walks",
+    "family"
+   ],
+   "stay": 3200,
+   "spots": [
+    {
+     "name": "Table Land",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Mapro Garden",
+     "category": "garden",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Strawberry farm visit",
+     "category": "farm",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 200,
+     "indoor": false
+    },
+    {
+     "name": "Mapro cafe lunch",
+     "category": "cafe",
+     "kind": "food",
+     "minutes": 45,
+     "cost": 350,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "mahabaleshwar",
+   "name": "Mahabaleshwar",
+   "lat": 17.9237,
+   "lon": 73.6586,
+   "km": 120,
+   "drive_h": 3.0,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "views",
+    "walks",
+    "family"
+   ],
+   "stay": 3500,
+   "spots": [
+    {
+     "name": "Arthur's Seat",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Venna Lake",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 150,
+     "indoor": false
+    },
+    {
+     "name": "Pratapgad Fort",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Market lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 350,
+     "indoor": true
+    }
+   ]
+  }
+ ],
+ "Delhi": [
+  {
+   "id": "damdama",
+   "name": "Damdama Lake",
+   "lat": 28.3053,
+   "lon": 77.1331,
+   "km": 55,
+   "drive_h": 1.5,
+   "kind": "nature",
+   "best_for": [
+    "nature",
+    "walks",
+    "family"
+   ],
+   "stay": 4000,
+   "spots": [
+    {
+     "name": "Damdama Lake",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Aravalli trail walk",
+     "category": "park",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Lakeside resort lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 700,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "neemrana",
+   "name": "Neemrana",
+   "lat": 27.989,
+   "lon": 76.389,
+   "km": 120,
+   "drive_h": 2.5,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "views",
+    "food"
+   ],
+   "stay": 5000,
+   "spots": [
+    {
+     "name": "Neemrana Fort Palace",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 500,
+     "indoor": true
+    },
+    {
+     "name": "Baori stepwell",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Rajasthani thali lunch",
+     "category": "veg_restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 500,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "agra",
+   "name": "Agra",
+   "lat": 27.1751,
+   "lon": 78.0421,
+   "km": 230,
+   "drive_h": 3.5,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "art",
+    "food"
+   ],
+   "stay": 2500,
+   "spots": [
+    {
+     "name": "Taj Mahal",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 120,
+     "cost": 50,
+     "indoor": false
+    },
+    {
+     "name": "Agra Fort",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 50,
+     "indoor": false
+    },
+    {
+     "name": "Mehtab Bagh sunset",
+     "category": "garden",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 25,
+     "indoor": false
+    },
+    {
+     "name": "Mughlai lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 500,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "rishikesh",
+   "name": "Rishikesh",
+   "lat": 30.0869,
+   "lon": 78.2676,
+   "km": 240,
+   "drive_h": 5.5,
+   "kind": "nature",
+   "best_for": [
+    "nature",
+    "walks",
+    "wellness",
+    "adventure"
+   ],
+   "stay": 2500,
+   "spots": [
+    {
+     "name": "Laxman Jhula and ghats",
+     "category": "walk",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Triveni Ghat aarti",
+     "category": "temple",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Beatles Ashram",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 150,
+     "indoor": false
+    },
+    {
+     "name": "Cafe by the Ganga",
+     "category": "cafe",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 400,
+     "indoor": true
+    }
+   ]
+  }
+ ],
+ "Hyderabad": [
+  {
+   "id": "bhongir",
+   "name": "Bhongir Fort",
+   "lat": 17.515,
+   "lon": 78.89,
+   "km": 50,
+   "drive_h": 1.3,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "walks",
+    "views"
+   ],
+   "stay": 2000,
+   "spots": [
+    {
+     "name": "Bhongir Fort climb",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 10,
+     "indoor": false
+    },
+    {
+     "name": "Town lunch in Bhongir",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 45,
+     "cost": 250,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "ananthagiri",
+   "name": "Ananthagiri Hills",
+   "lat": 17.3108,
+   "lon": 77.8576,
+   "km": 80,
+   "drive_h": 2.0,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "walks",
+    "views"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "Ananthagiri forest trail",
+     "category": "park",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Kotepally reservoir",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 100,
+     "indoor": false
+    },
+    {
+     "name": "Resort lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 500,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "warangal",
+   "name": "Warangal",
+   "lat": 17.9689,
+   "lon": 79.5941,
+   "km": 145,
+   "drive_h": 3.0,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "art"
+   ],
+   "stay": 2000,
+   "spots": [
+    {
+     "name": "Thousand Pillar Temple",
+     "category": "temple",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Warangal Fort",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 75,
+     "cost": 25,
+     "indoor": false
+    },
+    {
+     "name": "Ramappa Temple",
+     "category": "temple",
+     "kind": "activity",
+     "minutes": 75,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Telangana meals lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 300,
+     "indoor": true
+    }
+   ]
+  }
+ ],
+ "Chennai": [
+  {
+   "id": "mahabalipuram",
+   "name": "Mahabalipuram",
+   "lat": 12.6208,
+   "lon": 80.1945,
+   "km": 58,
+   "drive_h": 1.5,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "beach",
+    "art",
+    "food"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "Shore Temple",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 40,
+     "indoor": false
+    },
+    {
+     "name": "Five Rathas",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 40,
+     "indoor": false
+    },
+    {
+     "name": "Arjuna's Penance",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 30,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Seafood lunch by the beach",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 500,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "pondicherry_c",
+   "name": "Pondicherry",
+   "lat": 11.9416,
+   "lon": 79.8083,
+   "km": 150,
+   "drive_h": 3.0,
+   "kind": "beach",
+   "best_for": [
+    "food",
+    "walks",
+    "beach",
+    "art",
+    "history"
+   ],
+   "stay": 3000,
+   "spots": [
+    {
+     "name": "White Town heritage walk",
+     "category": "walk",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Promenade Beach",
+     "category": "beach",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Auroville visitor centre",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": true
+    },
+    {
+     "name": "French cafe lunch",
+     "category": "cafe",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 600,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "yelagiri",
+   "name": "Yelagiri",
+   "lat": 12.578,
+   "lon": 78.64,
+   "km": 230,
+   "drive_h": 4.0,
+   "kind": "hills",
+   "best_for": [
+    "nature",
+    "walks",
+    "family"
+   ],
+   "stay": 2800,
+   "spots": [
+    {
+     "name": "Punganoor Lake",
+     "category": "lake",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 50,
+     "indoor": false
+    },
+    {
+     "name": "Swamimalai Hill trek",
+     "category": "viewpoint",
+     "kind": "activity",
+     "minutes": 120,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Resort lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 450,
+     "indoor": true
+    }
+   ]
+  }
+ ],
+ "Kolkata": [
+  {
+   "id": "bishnupur",
+   "name": "Bishnupur",
+   "lat": 23.0753,
+   "lon": 87.3195,
+   "km": 140,
+   "drive_h": 3.5,
+   "kind": "heritage",
+   "best_for": [
+    "history",
+    "art",
+    "shopping"
+   ],
+   "stay": 2000,
+   "spots": [
+    {
+     "name": "Rasmancha",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 25,
+     "indoor": false
+    },
+    {
+     "name": "Terracotta temples walk",
+     "category": "temple",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Baluchari weavers",
+     "category": "market",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Bengali thali lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 300,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "shantiniketan",
+   "name": "Shantiniketan",
+   "lat": 23.6773,
+   "lon": 87.6851,
+   "km": 160,
+   "drive_h": 3.5,
+   "kind": "heritage",
+   "best_for": [
+    "art",
+    "history",
+    "walks",
+    "shopping"
+   ],
+   "stay": 2500,
+   "spots": [
+    {
+     "name": "Visva-Bharati campus walk",
+     "category": "walk",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Rabindra Bhavana museum",
+     "category": "museum",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 50,
+     "indoor": true
+    },
+    {
+     "name": "Sonajhuri haat (Saturdays)",
+     "category": "market",
+     "kind": "activity",
+     "minutes": 60,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Lunch at a local eatery",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 300,
+     "indoor": true
+    }
+   ]
+  },
+  {
+   "id": "digha",
+   "name": "Digha",
+   "lat": 21.6267,
+   "lon": 87.509,
+   "km": 185,
+   "drive_h": 4.5,
+   "kind": "beach",
+   "best_for": [
+    "beach",
+    "food",
+    "family"
+   ],
+   "stay": 2500,
+   "spots": [
+    {
+     "name": "New Digha beach",
+     "category": "beach",
+     "kind": "activity",
+     "minutes": 90,
+     "cost": 0,
+     "indoor": false
+    },
+    {
+     "name": "Amarabati Park",
+     "category": "park",
+     "kind": "activity",
+     "minutes": 45,
+     "cost": 20,
+     "indoor": false
+    },
+    {
+     "name": "Fish fry lunch",
+     "category": "restaurant",
+     "kind": "food",
+     "minutes": 60,
+     "cost": 350,
+     "indoor": true
+    }
+   ]
+  }
+ ]
+}

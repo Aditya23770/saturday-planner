@@ -12,11 +12,15 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 
 from app import agent, ratelimit
+from app.contracts import check_event
 from app.config import load_settings
 from app.llm import LLMClient
 from app.schemas import PlanRequest
+
+logger = logging.getLogger(__name__)
 
 logging.basicConfig(level=logging.INFO)
 PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
@@ -125,6 +129,10 @@ async def plan(req: PlanRequest, request: Request):
                         settings.llm_timeout) if settings.llm_ready else None
         try:
             async for event in agent.run(req, settings, http, llm, _examples()):
+                try:
+                    check_event(event)
+                except ValidationError as exc:   # a broken event is a bug: log it loudly, still send it
+                    logger.error("event contract broken: %s %s", event.get("type"), exc.errors()[:3])
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception:  # never leave the browser hanging on a half-finished stream
             logging.exception("plan failed")

@@ -24,6 +24,14 @@ class LLMError(Exception):
     """The model could not give a usable answer. Callers fall back to rules."""
 
 
+class BadJSON(LLMError):
+    """The model answered, but not with a JSON object. Worth one more try."""
+
+
+class ContractError(LLMError):
+    """The model's answer still broke its contract after the retries."""
+
+
 @dataclass
 class Usage:
     calls: int = 0
@@ -31,6 +39,7 @@ class Usage:
     output_tokens: int = 0
     cached_tokens: int = 0
     ms: int = 0
+    contract_retries: int = 0
     per_call: list[dict] = field(default_factory=list)
 
 
@@ -52,7 +61,7 @@ def extract_json(text: str) -> dict:
                 return value
         except ValueError:
             pass
-    raise LLMError("The model did not return JSON.")
+    raise BadJSON("The model did not return JSON.")
 
 
 class LLMClient:
@@ -110,6 +119,32 @@ class LLMClient:
         self.usage.per_call.append({"label": label, "ms": ms,
                                     "in": usage.get("prompt_tokens"), "out": usage.get("completion_tokens")})
         return extract_json(content)
+
+    async def chat_contract(self, system: str, user: str, contract, max_tokens: int = 700,
+                            temperature: float = 0.3, label: str = "", retries: int = 2):
+        """chat_json, held to a Pydantic contract. The prompt carries the contract's schema; an answer that is not
+        JSON or breaks the contract goes back with the errors, at most `retries` more times. Returns the
+        validated model. Timeouts and HTTP errors are not retried: the caller's rule fallback is faster."""
+        from pydantic import ValidationError
+        from app.contracts import errors_text, schema_text
+        system = f"{system}\n\nYour answer must be one JSON object matching this JSON Schema exactly:\n{schema_text(contract)}"
+        message, problem = user, ""
+        for attempt in range(retries + 1):
+            try:
+                data = await self.chat_json(system, message, max_tokens=max_tokens, temperature=temperature,
+                                            label=label if attempt == 0 else f"{label}_fix{attempt}")
+                return contract.model_validate(data)
+            except BadJSON:
+                problem, sent = "it was not a single JSON object", ""
+            except ValidationError as exc:
+                problem, sent = errors_text(exc), json.dumps(data, ensure_ascii=False)[:1500]
+            if attempt < retries:
+                self.usage.contract_retries += 1
+                logger.info("contract %s broken (%s), retry %d", label, problem, attempt + 1)
+                message = (f"{user}\n\nYour last answer broke the output contract: {problem}."
+                           + (f"\nYour last answer: {sent}" if sent else "")
+                           + "\nReturn the full JSON object again, fixed, matching the schema exactly.")
+        raise ContractError(f"The model's answer broke its contract ({problem}).")
 
     async def aclose(self) -> None:
         await self._http.aclose()

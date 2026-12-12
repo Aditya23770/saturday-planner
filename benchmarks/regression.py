@@ -63,6 +63,9 @@ def score(case, events):
         checks["route"] = route in exp["route_any"]
     else:
         checks["route"] = route == exp["route"]
+    if "ask" in exp:
+        asked = [q["id"] for q in (first("clarify") or {}).get("questions", [])]
+        checks["asks_" + exp["ask"]] = exp["ask"] in asked
     if exp.get("route") != "plan":
         return checks, route
 
@@ -89,6 +92,14 @@ def score(case, events):
     if exp.get("kids"):
         checks["kids"] = bool(prefs.get("kids"))
         checks["no_adults_only_stop"] = not any(s.get("category") in ADULTS_ONLY for s in stops)
+    if "options_min" in exp:
+        options = plan_ev.get("options") or [plan]
+        spend = lambda o: o["total_cost"] + ((o.get("trip") or {}).get("travel_cost", 0) + (o.get("trip") or {}).get("stay_cost", 0)) \
+            + sum(d["total_cost"] for d in o.get("extra_days", []))
+        checks["options"] = len(options) >= exp["options_min"]
+        checks["every_option_in_budget"] = all(spend(o) <= exp["budget"] * 1.001 for o in options)
+    if "trip" in exp:
+        checks["trip"] = prefs.get("trip") == exp["trip"] and bool(plan.get("trip"))
     if "days" in exp:
         checks["days_compared" if exp["days"] else "date_kept"] = (first("days") is not None) == exp["days"]
     return checks, route
@@ -123,6 +134,8 @@ def main():
         body = {"text": case["text"]}
         if case.get("previous"):
             body["previous"] = case["previous"]
+        if case.get("answers"):
+            body["answers"] = case["answers"]
         t0 = time.time()
         events = call(client, args.url, body)
         checks, route = score(case, events)
