@@ -69,6 +69,7 @@ class Preferences(BaseModel):
     range: list[str] = Field(default_factory=list)  # ISO days to compare before planning; empty for one day
     web_pages: int | None = None  # 0..3 pages of fresh web context the model asked for; None means the default
     people: int = 1              # how many are going; the budget is the total for all of them
+    kids: bool = False           # children are coming
 
 
 class Question(BaseModel):
@@ -97,6 +98,7 @@ class Candidate(BaseModel):
     url: str = ""
     note: str = ""
     hours: str = ""          # OpenStreetMap opening_hours, as tagged
+    step_free: bool | None = None   # from the map's wheelchair tag: yes or limited, no, or unknown
 
 
 class Stop(BaseModel):

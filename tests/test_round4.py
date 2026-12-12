@@ -1,0 +1,55 @@
+"""Round 4: days out with children and step-free access."""
+
+from app.schemas import Candidate, PlanRequest, Preferences
+from app.tools import planning
+from app.tools.places import _to_candidate
+from tests.test_agent import final_plan, run
+
+
+def place(cid, name, kind, cat, step_free=None, cost=100):
+    return Candidate(id=cid, name=name, kind=kind, category=cat, cost_pp=cost, duration_min=60, lat=12.97, lon=77.60,
+                     step_free=step_free)
+
+
+def prefs(**kw):
+    return Preferences(**({"city": "Bangalore", "budget": 2000, "currency": "INR", "hours": 3, "start_time": "11:00",
+                          "date": "2026-12-19", "interests": ["food"]} | kw))
+
+
+def test_map_tags_become_step_free_and_kid_places():
+    ramp = _to_candidate({"type": "node", "id": 1, "lat": 1, "lon": 1,
+                          "tags": {"name": "Play Park", "leisure": "playground", "wheelchair": "limited"}}, "INR")
+    steps = _to_candidate({"type": "node", "id": 2, "lat": 1, "lon": 1,
+                           "tags": {"name": "Old Fort", "tourism": "zoo", "wheelchair": "no"}}, "INR")
+    assert (ramp.category, ramp.step_free, ramp.indoor, ramp.cost_pp) == ("playground", True, False, 0)
+    assert (steps.category, steps.step_free) == ("zoo", False)
+
+
+def test_children_rule_out_bars():
+    pub, play, cafe = place("p", "Tap Room", "activity", "pub"), place("k", "Play Park", "activity", "playground"), \
+        place("c", "Cafe", "food", "cafe")
+    p = prefs(kids=True, interests=["food", "kids"])
+    bad = planning.schedule([(pub, 60, ""), (cafe, 60, "")], p, "Bangalore")
+    assert "adults_only" in {i.code for i in planning.validate(bad, p, {x.id: x for x in (pub, cafe)}, {})}
+    ruled = planning.rule_plan(p, [pub, play, cafe], {}, "Bangalore")
+    assert "p" not in [s.candidate_id for s in ruled.stops]
+
+
+def test_step_free_needs():
+    stairs, ramp, unknown = (place("s", "Hill Temple", "activity", "heritage", False),
+                             place("r", "City Museum", "activity", "museum", True),
+                             place("u", "Corner Cafe", "food", "cafe", None))
+    p = prefs(step_free=True)
+    issues = planning.validate(planning.schedule([(stairs, 60, ""), (unknown, 60, "")], p, "Bangalore"), p,
+                               {x.id: x for x in (stairs, unknown)}, {})
+    codes = {i.code for i in issues}
+    assert "not_step_free" in codes and "step_free_unknown" in codes
+    ruled = planning.rule_plan(p, [stairs, ramp, unknown], {}, "Bangalore")
+    assert "s" not in [s.candidate_id for s in ruled.stops]
+    assert "step-free" in planning.candidate_table([ramp], "INR")
+
+
+def test_children_words_reach_the_plan(settings, world):
+    e = final_plan(run(PlanRequest(text="Bangalore Saturday, 4 hours, ₹3000, with my 6 year old and wife"),
+                       settings, world))
+    assert e["prefs"]["kids"] is True and "kids" in e["prefs"]["interests"]

@@ -13,6 +13,7 @@ from datetime import date
 from app.llm import LLMClient
 from app.schemas import Candidate, Issue, Plan, Preferences, Stop
 from app.tools import hours as opening
+from app.tools.places import ADULTS_ONLY
 from app.tools.geo import leg, map_link
 from app.tools.preferences import fmt_money
 
@@ -132,6 +133,10 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
             add("veg_unknown", "warning", f"{c.name} may not have a strong vegetarian menu; check before ordering.")
         if prefs.avoid_crowds and c.crowded:
             add("crowded", "error", f"{c.name} is usually crowded on weekends.")
+        if prefs.kids and c.category in ADULTS_ONLY:
+            add("adults_only", "error", f"{c.name} is a bar, which doesn't suit a day with children.")
+        if prefs.step_free and c.step_free is False:
+            add("not_step_free", "error", f"{c.name} is marked on the map as not wheelchair accessible.")
         if prefs.indoor_only and not c.indoor:
             add("outdoor", "error", f"{c.name} is outdoors, and you asked for indoor places.")
         start_h, end_h = to_min(s.start) // 60, (to_min(s.end) - 1) // 60
@@ -168,6 +173,11 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
         add("underfilled", "warning", f"The plan fills {plan.total_minutes // 60}h of your {prefs.hours:g}h.")
     if "food" in prefs.interests and not any(s.kind == "food" for s in plan.stops):
         add("no_food", "warning", "You mentioned food but the plan has no food stop.")
+    unknown = [candidates[s.candidate_id].name for s in plan.stops
+               if s.candidate_id in candidates and candidates[s.candidate_id].step_free is None]
+    if prefs.step_free and unknown:
+        add("step_free_unknown", "warning", f"The map doesn't say whether {', '.join(unknown[:3])} "
+                                            f"{'has' if len(unknown) == 1 else 'have'} step-free access; call ahead.")
     if prefs.energy == "low" and len(plan.stops) > 4:
         add("too_busy", "warning", "Five stops is a lot for a tiring day.")
     return issues
@@ -223,7 +233,8 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
               exclude: set[str] | None = None) -> Plan:
     exclude = exclude or set()
     wd = weekday(prefs)
-    pool = [c for c in candidates if c.id not in exclude and not closed_all_day(c, wd)]
+    pool = [c for c in candidates if c.id not in exclude and not closed_all_day(c, wd)
+            and not (prefs.kids and c.category in ADULTS_ONLY) and not (prefs.step_free and c.step_free is False)]
     people = max(1, prefs.people)
     hours = prefs.hours
     n = 2 if hours <= 2.5 else 3 if hours <= 4.5 or prefs.energy == "low" else 4 if hours <= 7 else 5
@@ -320,6 +331,7 @@ Rules:
 - Respect the budget, time, diet, energy, crowd and access needs. Tired means fewer, calmer stops.
 - Fit the occasion: a date wants a calm, nice spot; family wants easy and seated; a visitor wants local character.
 - Keep outdoor stops out of rainy hours. Group stops that are close to each other.
+- With children coming, choose places that suit them and never a bar. For step-free needs, prefer places marked step-free.
 - When a place's notes give its hours that day, only visit it while it is open, and skip it if closed that day.
 - An "event" is a lead found on the web for that day: use at most one, only if it clearly fits.
 - If "change" is given, keep the plan on screen and change only what it asks, then explain the change in "summary" in one or two short sentences.
@@ -336,6 +348,10 @@ def candidate_table(candidates: list[Candidate], currency: str, wd: int | None =
     lines = []
     for c in candidates:
         flags = []
+        if c.step_free is not None:
+            flags.append("step-free" if c.step_free else "not step-free")
+        if c.category in ADULTS_ONLY:
+            flags.append("bar")
         if c.hours and wd is not None and opening.day_text(c.hours, wd):
             flags.append(opening.day_text(c.hours, wd))
         if c.crowded:
@@ -360,7 +376,7 @@ def compose_input(prefs: Preferences, candidates: list[Candidate], weather: dict
         "start": prefs.start_time, "energy": prefs.energy, "mood": prefs.mood, "occasion": prefs.occasion,
         "interests": prefs.interests, "vegetarian": prefs.vegetarian, "avoid_crowds": prefs.avoid_crowds,
         "indoor_only": prefs.indoor_only, "step_free": prefs.step_free, "other": prefs.other_constraints,
-        "people": prefs.people,
+        "people": prefs.people, "kids": prefs.kids,
     }
     if prefs.people > 1:
         you["budget"] += f" in total for {prefs.people} people; place costs are per person"
