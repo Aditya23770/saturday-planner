@@ -15,7 +15,7 @@ from app.llm import LLMClient
 from app.schemas import Candidate, Issue, Plan, Preferences, Stop
 from app.tools import hours as opening
 from app.tools.places import ADULTS_ONLY
-from app.tools.geo import leg, map_link
+from app.tools.geo import haversine_km, leg, map_link
 from app.tools.preferences import fmt_money
 
 INTEREST_CATEGORIES = {
@@ -93,6 +93,7 @@ def schedule(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: 
             candidate_id=c.id, start=to_hhmm(start), end=to_hhmm(clock), title=c.name, kind=c.kind,
             category=c.category, area=c.area, cost=cost, travel_min=travel_min, travel_cost=fare * rides,
             why=why.strip(), map_url=map_link(c.name, c.lat, c.lon, city), source=c.source, url=c.url,
+            place=c,
         ))
         prev = c
     plan = Plan(stops=stops, total_cost=round(total), people=people,
@@ -479,3 +480,47 @@ async def model_draft(llm: LLMClient, prefs: Preferences, candidates: list[Candi
     out = await llm.chat_contract(system, user, ComposeOut, max_tokens=max_tokens, temperature=0.4,
                                   label="revise" if feedback else "compose")
     return out.model_dump()
+
+
+# ---------- swap, "not for me" and re-timing (round 6) ----------
+
+def drop_avoided(candidates: list[Candidate], avoid: list[str]) -> list[Candidate]:
+    """Leave out places the person marked "not for me" (matched on the name, case and spacing ignored)."""
+    gone = {re.sub(r"\s+", " ", a).strip().lower() for a in avoid if a and a.strip()}
+    return [c for c in candidates if re.sub(r"\s+", " ", c.name).strip().lower() not in gone] if gone else candidates
+
+
+def attach_alternatives(plan: Plan, pool: list[Candidate], prefs: Preferences, weather: dict, city: str,
+                        k: int = 3) -> Plan:
+    """Give every stop up to k real places it could be swapped for: same kind, not already planned, open
+    that day, affordable within what the budget leaves, ranked by the planner's score and closeness."""
+    wd = weekday(prefs)
+    people = max(1, prefs.people)
+    used = {s.candidate_id for s in plan.stops}
+    spare = max(0.0, prefs.budget - plan.total_cost) / people
+    for stop in plan.stops:
+        here = stop.place
+        group = {"food"} if stop.kind == "food" else {"activity", "event"}
+        options = [c for c in pool if c.id not in used and c.kind in group and not closed_all_day(c, wd)
+                   and c.cost_pp <= stop.cost + spare
+                   and not (prefs.kids and c.category in ADULTS_ONLY) and not (prefs.step_free and c.step_free is False)]
+
+        def rank(c: Candidate) -> float:
+            km = haversine_km((here.lat, here.lon), (c.lat, c.lon)) if here and None not in (here.lat, here.lon, c.lat, c.lon) else 3.0
+            return _score(c, prefs, None, weather, prefs.budget / people, city) - min(km, 15) * 0.4
+        stop.alternatives = sorted(options, key=rank, reverse=True)[:k]
+    for day in plan.extra_days:
+        attach_alternatives(day, pool, prefs, weather, city, k)
+    return plan
+
+
+def reschedule(prefs: Preferences, places: list[tuple[Candidate, int, str]], city: str,
+               alternatives: list[list[Candidate]] | None = None) -> Plan:
+    """Re-time a plan after a swap. No model call: the same arithmetic and checks every plan goes through."""
+    plan = schedule(places, prefs, city)
+    known = {c.id: c for c, _, _ in places}
+    plan.issues = validate(plan, prefs, known, {})
+    for stop, alts in zip(plan.stops, alternatives or []):
+        stop.alternatives = [a for a in alts if a.id not in known][:3]
+    plan.composed_by = "rules"
+    return plan

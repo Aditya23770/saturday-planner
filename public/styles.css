@@ -226,3 +226,16 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
   border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; cursor: pointer;
 }
 .saved-open span { font-size: .85rem; color: var(--muted); }
+
+/* round 6: swap in place, not for me, check again */
+.alts { display: grid; gap: 6px; margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.alts .hint { margin: 0 0 2px; }
+.alt { display: grid; gap: 2px; text-align: left; background: var(--surface, #fff); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; font: inherit; cursor: pointer; }
+.alt:hover, .alt:focus-visible { border-color: var(--accent); }
+.alt span { color: var(--muted); font-size: .88rem; }
+.stop-body.busy { opacity: .55; pointer-events: none; transition: opacity .2s; }
+.recheck ul { margin: 4px 0 8px; padding-left: 20px; }
+.say.warn { color: var(--warn, #9a6100); }
+.hidden-places { margin-top: 12px; }
+@media (prefers-reduced-motion: reduce) { .stop-body.busy { transition: none; } }

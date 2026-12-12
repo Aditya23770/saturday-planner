@@ -159,7 +159,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     # 1b. a day trip or a weekend away: pick destinations, then plan each one as an option
     if prefs.trip in ("day_trip", "weekend") and getaways.has_getaways(city) and not is_edit:
         state: dict = {}
-        async for event in _trip(prefs, route, settings, http, llm, persona, state):
+        async for event in _trip(prefs, route, settings, http, llm, persona, state, req.avoid):
             yield event
         if state.get("planned"):
             if geo_task:
@@ -315,6 +315,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
 
     # a listing page ("events in Pune this weekend") is a lead to browse, not a stop to put in the plan
     candidates = list(found) + [c for c in leads if not events_tool.is_listing(c.name, c.url)]
+    candidates = planning.drop_avoided(candidates, req.avoid)   # places marked "not for me" never come back
     by_id = {c.id: c for c in candidates}
     on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
     change = (route.edit or req.text) if is_edit else ""
@@ -414,6 +415,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             extra.backup = extra.backup or planning.backup_text(extra, prefs, candidates, wx, city)
         if len(options) > 1 and not plan.label:
             plan.label = "Best fit"
+    for option in options:   # what Swap offers on each stop; re-timed later with no model call
+        planning.attach_alternatives(option, candidates, prefs, wx, city)
     yield {"type": "plan", "plan": plan.model_dump(), "options": [o.model_dump() for o in options],
            "assumptions": prefs.assumptions,
            "prefs": prefs.model_dump(exclude={"search_queries", "web_pages", "assumptions"}) | {"assumptions": prefs.assumptions},
@@ -473,7 +476,7 @@ will check next (no technical words), "picks": [{{"id": str, "why": one short se
 
 
 async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.AsyncClient, llm: LLMClient | None,
-                persona: str, state: dict) -> AsyncIterator[dict]:
+                persona: str, state: dict, avoid: list[str] | None = None) -> AsyncIterator[dict]:
     """A day trip or a weekend away. The model picks destinations (one call), code fetches weather and places at
     each in parallel, then each destination is planned as its own option, with drive time and travel and stay
     costs taken out of the day and the budget first. Sets state["planned"] when it produced a plan."""
@@ -527,7 +530,7 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
         on_site = prefs.hours - (d["drive_h"] if weekend else 2 * d["drive_h"])
         wx = weather.summarise(None if isinstance(fc, Exception) else fc, int(start[:2]), on_site)
         extra = [c for c in found if c.kind == "food"][:4] if isinstance(found, list) else []
-        return d, wx, getaways.candidates(d, prefs.currency) + extra, start, on_site
+        return d, wx, planning.drop_avoided(getaways.candidates(d, prefs.currency) + extra, avoid or []), start, on_site
 
     yield step("trip_data", "Checking weather and places at each", "running", tool="get_weather, find_places")
     t0 = time.perf_counter()

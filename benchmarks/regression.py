@@ -100,6 +100,11 @@ def score(case, events):
         checks["every_option_in_budget"] = all(spend(o) <= exp["budget"] * 1.001 for o in options)
     if "trip" in exp:
         checks["trip"] = prefs.get("trip") == exp["trip"] and bool(plan.get("trip"))
+    if exp.get("swaps"):
+        checks["swaps_offered"] = all(s.get("place") for s in stops) and any(s.get("alternatives") for s in stops)
+    if "not_named" in exp:
+        names = {s["title"].lower() for o in (plan_ev.get("options") or [plan]) for s in o["stops"]}
+        checks["avoided"] = not any(n.lower() in names for n in exp["not_named"])
     if "days" in exp:
         checks["days_compared" if exp["days"] else "date_kept"] = (first("days") is not None) == exp["days"]
     return checks, route
@@ -142,6 +147,8 @@ def main():
             body["previous"] = case["previous"]
         if case.get("answers"):
             body["answers"] = case["answers"]
+        if case.get("avoid"):
+            body["avoid"] = case["avoid"]
         t0 = time.time()
         events = call(client, args.url, body)
         checks, route = score(case, events)
