@@ -13,6 +13,9 @@ Live: https://saturday-planner-pi.vercel.app
 - **Checks its own plan.** Code works out every time and price, then checks the plan against your budget and time, your diet, crowds, rain, opening hours, children and step-free needs, interests left uncovered and too many food stops. The model gets the problems back and revises. If it still fails, a rule-based planner builds a plan that respects every limit.
 - **Picks the best day.** Ask for "next weekend" or "20 to 24 Dec" and it compares rain, temperature and events across the days, picks one and tells you why. You can still pin your own day.
 - **Is useful on the day.** Each stop shows when it closes, and the plan tells you when to leave home if you share your location. You can share a plan as a link, add it to your calendar, or save it in your browser and plan it again next week.
+- **Asks quick questions when they matter.** Up to three short questions with tap answers, written for the message: for a long day it asks whether to stay in the city, take a day trip up to 3 hours away, or go away for the weekend.
+- **Gives real choices.** Up to three itineraries side by side, each within your budget and time, with a different mix of places. A day trip or weekend counts the drive and the stay in the total, and a weekend gets a second day.
+- **Never breaks on a bad model answer.** Every model answer, tool result and streamed event has a strict Pydantic contract. The model sees the schema in its prompt, a broken answer is sent back with the errors for up to 2 repairs, and if it is still broken the rule-based planner takes over.
 - **Stays in scope.** It refuses prompt injection, explains what it can do for anything off topic, and limits each IP address to 10 questions a minute and 100 a day.
 
 ## How it works
@@ -26,7 +29,8 @@ message ──> router (1 model call) ──> preferences ──> weather ┐
 ```
 
 - FastAPI on Vercel, one streaming endpoint (`POST /api/plan`) that sends newline-delimited JSON events, so the page shows each step as it happens.
-- Any OpenAI-compatible model, set by environment variables. Two calls a plan, JSON mode and low reasoning effort.
+- Any OpenAI-compatible model, set by environment variables. Two calls a plan (three for a trip), JSON mode and low reasoning effort, each answer validated against a contract in `app/contracts.py`.
+- While it works, the page shows one animated line with what it is doing now, and the line goes away when the answer arrives.
 - No framework on the front end: one HTML file, one script, one stylesheet.
 
 Design notes are in [`docs/PRD.md`](docs/PRD.md) and [`docs/TRD.md`](docs/TRD.md), and each round of work has its own proposal in [`docs/rounds/`](docs/rounds/).
@@ -48,11 +52,11 @@ Open http://localhost:8000. Without a model key it still plans, using the rule-b
 pytest                                   # unit and flow tests; every outside service is faked
 python benchmarks/run_evals.py           # guardrail routing and plan checks, offline
 python benchmarks/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
-python benchmarks/regression.py          # 28-question regression set, offline
+python benchmarks/regression.py          # 31-question regression set, offline
 python benchmarks/regression.py --url https://saturday-planner-pi.vercel.app --json report.json   # live, paced under the rate limit
 ```
 
-The regression set ([`benchmarks/regression_cases.json`](benchmarks/regression_cases.json)) covers guardrails, core plans, diet and access needs, best-day ranges, groups and children, and follow-up edits. Each question is scored on several checks (route, budget, time, stop order, city, day, diet and access flags, group size, adults-only stops) and passes only when all of them do. Three questions need the model and run only live. The **Live evaluation** GitHub Action runs the same set against a deployed URL and keeps the report.
+The regression set ([`benchmarks/regression_cases.json`](benchmarks/regression_cases.json)) covers guardrails, core plans, diet and access needs, best-day ranges, groups and children, and follow-up edits. Each question is scored on several checks (route, budget, time, stop order, city, day, diet and access flags, group size, adults-only stops, number of options, trips and quick questions) and passes only when all of them do. Three questions need the model and run only live. The **Live evaluation** GitHub Action runs the same set against a deployed URL and keeps the report.
 
 ## Configuration
 

@@ -10,6 +10,7 @@ import json
 import re
 from datetime import date, timedelta
 
+from app.contracts import RouterOut
 from app.llm import LLMClient, LLMError
 from app.schemas import PlanRequest, Preferences, Question, Route
 from app.tools.geo import KNOWN_CITIES, canonical_city
@@ -87,6 +88,7 @@ def parse_budget(text: str) -> tuple[float | None, str | None]:
         (r"£\s*(\d+(?:\.\d+)?)(k?)", "GBP"),
         (r"(\d+(?:\.\d+)?)(k?)\s*(?:pounds?|quid|gbp)\b", "GBP"),
         (r"budget(?:\s+of|\s+is|:)?\s*(?:around|about|~)?\s*(\d+(?:\.\d+)?)(k?)", None),
+        (r"\b(\d{3,6}(?:\.\d+)?)(k?)\s+(?:total\s+)?budget\b", None),
     ]
     for pattern, currency in patterns:
         m = re.search(pattern, low)
@@ -277,7 +279,10 @@ ROUTER_TASK = """Read the latest user message (with the recent chat for context)
 "interests": short words from food, music, walks, art, books, movies, games, comedy, history, shopping, theatre, or one other word,
 "vegetarian": bool|null, "vegan": bool|null, "avoid_crowds": bool|null, "indoor_only": bool|null, "step_free": bool|null,
 "other_constraints": short phrases, "search_queries": 0 to 2 web searches for events on that day that fit,
-"web_pages": 0 to 3, how many web pages to read for fresh context: 0 when places and weather are enough (a walk, a cafe), 1 for a general look at what is on, 2 or 3 only when events are the point (gigs, shows, festivals).
+"web_pages": 0 to 3, how many web pages to read for fresh context: 0 when places and weather are enough (a walk, a cafe), 1 for a general look at what is on, 2 or 3 only when events are the point (gigs, shows, festivals),
+"trip": "city" (stay in the city), "day_trip" (go out and back the same day, 1 to 4 hours away), "weekend" (a night or two away), or null when they have not said,
+"ask": up to 3 quick questions, only when the answer would change the plan and the message does not already say it, each {"id": short_key, "text": one short question, "options": 2 to 4 short tap answers}. Good reasons: a full day or weekend with no word on leaving the city (id "trip"), an unclear group or occasion, indoors or out when it matters. Use [] when the plan can go ahead,
+"status": one short line, under 60 characters, telling the user what you will look for next in plain words ("Looking for calm cafes near Indiranagar"); never mention tools, prompts or JSON.
 For edit, give only the fields that change. Use null when the text does not say. Never guess a city or a budget."""
 
 INJECTION = re.compile(
@@ -301,6 +306,46 @@ def _pages(v) -> int | None:
         return None
 
 
+def strs(value, limit: int = 6, size: int = 80) -> list[str]:
+    """A list of short strings from whatever the model sent: a list, one string, a number or nothing."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [v.strip()[:size] for v in value if isinstance(v, str) and v.strip()][:limit]
+
+
+TRIP_DAY = ["day trip", "road trip", "out of the city", "out of town", "outside the city", "outside bangalore",
+            "hill station", "drive out", "getaway", "go out of", "nearby town", "within 100", "within 200",
+            "100 km", "200 km", "150 km", "km away", "away from the city"]
+TRIP_WEEKEND = ["weekend away", "weekend getaway", "weekend trip", "whole weekend", "two days", "2 days",
+                "overnight", "stay the night", "one night", "a night", "staycation"]
+STAY_WORDS = ["stay in", "in the city", "in town", "nearby only", "close by", "near me"]
+
+
+def parse_trip(text: str) -> str:
+    """What the words say about leaving the city: 'weekend', 'day_trip', 'city' or '' when they don't say."""
+    low = text.lower()
+    if _has(low, TRIP_WEEKEND):
+        return "weekend"
+    if _has(low, TRIP_DAY):
+        return "day_trip"
+    if _has(low, STAY_WORDS):
+        return "city"
+    return ""
+
+
+def trip_from_answer(answer: str) -> str:
+    low = answer.lower()
+    if "weekend" in low or "night" in low:
+        return "weekend"
+    if "day trip" in low or "hours away" in low or "go further" in low:
+        return "day_trip"
+    if "stay" in low or "city" in low:
+        return "city"
+    return ""
+
+
 def rule_route(req: PlanRequest) -> Route | None:
     """Cheap checks that settle a message without the model. None means ask the model."""
     text = req.text.strip()
@@ -309,9 +354,9 @@ def rule_route(req: PlanRequest) -> Route | None:
     if not text:
         return None
     if HELP.search(text) and len(text) < 80:
-        return Route(intent="help", scope="out")
+        return Route(intent="help", scope="in")
     if CHAT.search(text):
-        return Route(intent="chat", scope="out")
+        return Route(intent="chat", scope="in")
     return None
 
 
@@ -345,8 +390,9 @@ async def model_route(llm: LLMClient, req: PlanRequest, app: str, window: int, m
                                   "prefs": {k: req.previous.prefs.get(k) for k in
                                             ("city", "budget", "currency", "hours", "start_time", "day_label")}}
     system = PERSONA.format(app=app) + "\n\n" + ROUTER_TASK
-    return await llm.chat_json(system, "<user>" + json.dumps(user, ensure_ascii=False) + "</user>",
-                               max_tokens=max_tokens, temperature=0.0, label="route")
+    out = await llm.chat_contract(system, "<user>" + json.dumps(user, ensure_ascii=False) + "</user>", RouterOut,
+                                  max_tokens=max_tokens, temperature=0.0, label="route")
+    return out.model_dump()
 
 
 def _first(*values):
@@ -396,7 +442,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     ans_hours = parse_hours(answers.get("hours", "")) if answers.get("hours") else None
     hours = _first(ans_hours, parse_hours(req.available_time or ""), mval("hours", (int, float)), rules.hours, b.hours)
 
-    new_interests = [i.lower() for i in req.interests] + [i for i in (m.get("interests") or []) if isinstance(i, str)] + rules.interests
+    new_interests = [i.lower() for i in req.interests] + [i.lower() for i in strs(m.get("interests"), 8, 30)] + rules.interests
     interests = list(dict.fromkeys(new_interests or b.interests))
     if base and new_interests and re.search(r"\b(add|also|more)\b", req.text.lower()):
         interests = list(dict.fromkeys(b.interests + new_interests))
@@ -444,12 +490,14 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         avoid_crowds=flag("avoid_crowds", CROWD_WORDS),
         indoor_only=flag("indoor_only", INDOOR_WORDS),
         step_free=flag("step_free", STEP_FREE_WORDS),
-        other_constraints=([c for c in (m.get("other_constraints") or []) if isinstance(c, str)] or b.other_constraints)[:4],
-        search_queries=[q for q in (m.get("search_queries") or []) if isinstance(q, str)][:2],
+        other_constraints=(strs(m.get("other_constraints"), 4) or b.other_constraints)[:4],
+        search_queries=strs(m.get("search_queries"), 2, 120),
         web_pages=_pages(m.get("web_pages")),
         range=[d.isoformat() for d in span],
         people=_people(answers.get("people"), req.text, m.get("people"), occasion, b.people if base else None),
         kids=bool(KID_RE.search(req.text.lower())) or m.get("kids") is True or (b.kids if base else False),
+        trip=(trip_from_answer(answers.get("trip", "")) or parse_trip(req.text)
+              or (m.get("trip") if m.get("trip") in ("city", "day_trip", "weekend") else "") or (b.trip if base else "")),
     )
     if prefs.kids and "kids" not in prefs.interests:
         prefs.interests = prefs.interests + ["kids"]
@@ -469,6 +517,10 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
                                   options=["2 hours", "4 hours", "6 hours", "Full day"]))
     if questions:
         return prefs, questions[:2]
+    if base is None and not answers:
+        questions = quick_questions(req, prefs, m)
+        if questions:
+            return prefs, questions
 
     if base is not None:
         prefs.assumptions = list(b.assumptions)
@@ -477,12 +529,14 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if not prefs.budget:
         prefs.budget = DEFAULT_BUDGET.get(prefs.currency, 2000.0)
         prefs.assumptions.append(f"No budget given, so I planned for about {fmt_money(prefs.budget, prefs.currency)}.")
+    away = prefs.trip in ("day_trip", "weekend")
     if not prefs.hours:
-        prefs.hours = DEFAULT_HOURS
-        prefs.assumptions.append("No time given, so I planned about 4 hours.")
-    prefs.hours = max(1.0, min(prefs.hours, 12.0))
+        prefs.hours = 10.0 if away else DEFAULT_HOURS
+        prefs.assumptions.append("No time given, so I planned a full day out." if away else
+                                 "No time given, so I planned about 4 hours.")
+    prefs.hours = max(1.0, min(prefs.hours, 13.0 if away else 12.0))
     if not prefs.start_time:
-        prefs.start_time = "16:00" if prefs.hours <= 5 else "11:00"
+        prefs.start_time = "07:30" if away else "16:00" if prefs.hours <= 5 else "11:00"
         prefs.assumptions.append(f"No start time given, so the plan starts at {prefs.start_time}.")
     if prefs.indoor_only and "walks" in prefs.interests:
         prefs.interests.remove("walks")  # an indoor day can't be asked to cover a walk
@@ -493,6 +547,41 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         prefs.interests = ["food", "walks"]
         prefs.assumptions.append("No interests given, so I mixed food and a walk.")
     return prefs, []
+
+
+def wants_trip_question(req: PlanRequest, prefs: Preferences) -> bool:
+    """A full day or a weekend, with no word yet on leaving the city, from a city we know getaways for."""
+    from app.tools.getaways import has_getaways
+    if prefs.trip or not has_getaways(prefs.city):
+        return False
+    low = req.text.lower()
+    return prefs.hours >= 7 or _has(low, ["full day", "whole day", "all day", "entire day", "whole weekend",
+                                          "both days", "entire weekend", "full weekend"])
+
+
+def quick_questions(req: PlanRequest, prefs: Preferences, m: dict) -> list[Question]:
+    """The model's questions when it has any (at most 3, each with tap answers and a way out), plus the one
+    the rules always ask when it matters: whether a long day could mean leaving the city."""
+    out: list[Question] = []
+    # The model may ask only when the message is thin: it gives at most one of budget and time.
+    given = bool(parse_budget(req.text)[0] or req.budget) + bool(parse_hours(req.text) or req.available_time)
+    raw = m.get("ask") if isinstance(m.get("ask"), list) and given <= 1 else []
+    for q in raw[:3]:
+        if not isinstance(q, dict):
+            continue
+        qid = re.sub(r"[^a-z_]", "", str(q.get("id", "")).lower())[:20] or f"q{len(out) + 1}"
+        text = str(q.get("text", "")).strip()[:120]
+        options = strs(q.get("options"), 4, 40)
+        if not text or len(options) < 2 or qid in {"city", "budget", "hours"}:
+            continue
+        if qid == "trip" and (prefs.trip or not wants_trip_question(req, prefs)):
+            continue
+        out.append(Question(id=qid, text=text, options=options + ["You decide"]))
+    if wants_trip_question(req, prefs) and not any(q.id == "trip" for q in out):
+        out.insert(0, Question(id="trip", text=f"Stay in {prefs.city}, or go further?",
+                               options=[f"Stay in {prefs.city}", "Day trip, up to 3 hours away",
+                                        "Whole weekend away", "You decide"]))
+    return out[:3]
 
 
 def _valid_hhmm(value) -> bool:
@@ -523,6 +612,7 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
         scope=m.get("scope") if m.get("scope") in ("in", "partial", "out") else "in",
         intent=m.get("intent") if m.get("intent") in ("plan", "edit", "help", "chat") else "plan",
         reply=str(m.get("reply") or "")[:400], edit=str(m.get("edit") or "")[:160],
+        status=str(m.get("status") or "")[:80] if isinstance(m.get("status"), str) else "",
     )
     if model is None and looks_like_edit(req):
         route.intent, route.edit = "edit", req.text[:160]

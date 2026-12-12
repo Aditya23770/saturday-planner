@@ -90,42 +90,46 @@
   const hello = $("hello");
 
   // ---------- one turn ----------
+  // The loader is one line: a path being walked, and a sentence that follows the work as it happens.
+  // It shows what the planner is doing in plain words and goes away when the answer lands.
+  const PATH = '<svg viewBox="0 0 72 24" aria-hidden="true"><path class="route" d="M2 18c8 0 8-12 18-12s10 12 20 12 10-12 18-12h10"/><circle class="pin" cx="68" cy="6" r="3"/></svg>';
   function newTurn(userText) {
     app.dataset.state = "chat"; $("newChat").hidden = false;
     if (hello.isConnected) hello.remove();
     thread.append(el("div", { class: "msg user" }, el("p", { text: userText })));
     const turn = el("section", { class: "msg bot", "aria-busy": "true" });
-    const status = el("p", { class: "loader" }, el("span", { class: "dot", "aria-hidden": "true" }), el("span", { class: "loader-text", text: config.loader[0] || "Planning" }));
-    const trace = el("details", { class: "trace" }, el("summary", { text: "How I planned this" }), el("ol", { class: "trace-list" }));
-    turn.append(status, trace);
+    const status = el("div", { class: "pulse", role: "status" });
+    status.innerHTML = PATH;
+    const line = el("span", { class: "pulse-text", text: config.loader[0] || "Planning" });
+    status.append(line);
+    const anchor = el("span", { class: "anchor", hidden: "" });
+    turn.append(status, anchor);
     thread.append(turn); scrollDown();
-    let i = 0;
-    const spin = setInterval(() => { i = (i + 1) % config.loader.length; status.querySelector(".loader-text").textContent = config.loader[i]; }, 1800);
-    return { turn, status, trace, list: trace.querySelector("ol"), rows: new Map(), stop: () => { clearInterval(spin); status.remove(); turn.removeAttribute("aria-busy"); } };
+    let i = 0, heard = false, last = 0, queued = null, timer = null;
+    const spin = setInterval(() => { if (!heard) { i = (i + 1) % config.loader.length; line.textContent = config.loader[i]; } }, 2200);
+    // each line stays up long enough to read, so quick steps don't flicker past
+    const show = (text) => {
+      heard = true;
+      const wait = Math.max(0, 900 - (Date.now() - last));
+      clearTimeout(timer);
+      if (!wait) { line.textContent = text; last = Date.now(); return; }
+      queued = text; timer = setTimeout(() => { line.textContent = queued; last = Date.now(); }, wait);
+    };
+    return { turn, status, trace: anchor, say: show, stop: () => { clearInterval(spin); clearTimeout(timer); status.hidden = true; status.remove(); turn.removeAttribute("aria-busy"); } };
   }
 
-  function step(t, e) {
-    let row = t.rows.get(e.id);
-    if (!row) {
-      row = el("li", { class: "t" }, el("span", { class: "t-icon", "aria-hidden": "true" }), el("span", { class: "t-label" }), el("span", { class: "t-tool" }), el("span", { class: "t-detail" }));
-      t.rows.set(e.id, row); t.list.append(row);
-    }
-    row.dataset.status = e.status;
-    row.querySelector(".t-label").textContent = e.label;
-    row.querySelector(".t-tool").textContent = e.tool || "";
-    row.querySelector(".t-detail").textContent = e.detail || (e.status === "running" ? "Working…" : "");
-  }
+  // a running step's label is already written for people ("Checking the weather for Saturday")
+  function step(t, e) { if (e.status === "running" && e.label) t.say(e.label.replace(/ on OpenStreetMap$/, "")); }
 
   function renderReply(t, e) {
     t.turn.insertBefore(el("p", { class: "say", text: e.text }), t.trace);
     if ((e.suggestions || []).length) t.turn.insertBefore(el("div", { class: "suggest" }, e.suggestions.map((s) => el("button", { type: "button", class: "pill", text: s, onclick: () => send({ text: s }, s) }))), t.trace);
-    if (e.kind !== "plan") t.trace.remove();
     history.push({ role: "assistant", text: e.text.slice(0, 400) });
   }
 
   function renderClarify(t, qs, body) {
     const answers = {};
-    const box = el("div", { class: "clarify" }, el("p", { class: "say", text: "Quick question before I plan." }));
+    const box = el("div", { class: "clarify" }, el("p", { class: "say", text: qs.length > 1 ? "A few quick questions so the plan fits." : "One quick question so the plan fits." }));
     const go = () => send({ ...body, answers: { ...(body.answers || {}), ...answers } }, Object.values(answers).join(", "));
     qs.forEach((q) => {
       const input = el("input", { placeholder: "Or type it", "aria-label": q.text });
@@ -140,7 +144,6 @@
     });
     if (qs.length > 1) box.append(el("button", { type: "button", class: "primary", text: "Plan with these", onclick: go }));
     t.turn.insertBefore(box, t.trace);
-    t.trace.remove();
   }
 
   function planText(e) {
@@ -152,47 +155,70 @@
     return lines.join("\n");
   }
 
+  // Total for an option: the stops, plus the drive and the stay for a trip, plus any second day.
+  const totalOf = (p) => p.total_cost + (p.trip ? p.trip.travel_cost + p.trip.stay_cost : 0)
+    + (p.extra_days || []).reduce((a, d) => a + d.total_cost, 0);
+
   function renderPlan(t, e, readOnly = false) {
+    const options = (e.options && e.options.length ? e.options : [e.plan]);
+    const wrap = el("div", { class: "result" });
+    if (e.note) wrap.append(el("p", { class: "say", text: e.note }));
+    if (options.length > 1) {
+      wrap.append(el("p", { class: "say", text: options[0].trip
+        ? `${options.length} places that fit your day. Each one counts the drive${options[0].trip.nights ? " and the stay" : ""} in the budget.`
+        : `${options.length} ways to spend it, all within your limits.` }));
+      const tabs = el("div", { class: "options", role: "tablist", "aria-label": "Plans" });
+      options.forEach((o, i) => tabs.append(el("button", {
+        type: "button", role: "tab", class: "option", "aria-selected": String(i === 0), onclick: (ev) => {
+          tabs.querySelectorAll(".option").forEach((b) => b.setAttribute("aria-selected", "false"));
+          ev.currentTarget.setAttribute("aria-selected", "true"); show(i);
+        } }, el("strong", { text: o.label || o.title || `Plan ${i + 1}` }),
+        el("span", { text: `${money(totalOf(o), e.currency)}${o.trip ? `, ${dur(o.trip.drive_min)} drive` : `, ${dur(o.total_minutes)}`}` }))));
+      wrap.append(tabs);
+    }
+    const slot = el("div");
+    wrap.append(slot);
+    t.turn.insertBefore(wrap, t.trace);
+    const show = (i) => slot.replaceChildren(planCard(t, { ...e, plan: options[i] }, readOnly));
+    show(0);
+    if (!readOnly) history.push({ role: "assistant", text: `Plans: ${options.map((o) => o.label || o.title).join("; ")}` });
+  }
+
+  function planCard(t, e, readOnly) {
     const p = e.plan, cur = e.currency, lim = Math.round(e.hours * 60);
     const card = el("article", { class: "plan" });
-    if (e.note) card.append(el("p", { class: "say", text: e.note }));
+    const spend = totalOf(p);
     card.append(el("header", { class: "plan-head" },
       p.day_label && el("p", { class: "when", text: p.day_label + (p.weather_note ? `. ${p.weather_note}` : "") }),
       el("h2", { text: p.title || "Your day" }),
       p.summary && el("p", { class: "plan-summary", text: p.summary }),
       el("div", { class: "meters" },
-        meter((p.people || 1) > 1 ? `Spend for ${p.people}` : "Spend", `${money(p.total_cost, cur)} of ${money(e.budget, cur)}`, p.total_cost / Math.max(1, e.budget)),
-        meter("Time", `${dur(p.total_minutes)} of ${dur(lim)}`, p.total_minutes / Math.max(1, lim)))));
+        meter((p.people || 1) > 1 ? `Spend for ${p.people}` : "Spend", `${money(spend, cur)} of ${money(e.budget, cur)}`, spend / Math.max(1, e.budget)),
+        p.trip ? meter("Out for", p.trip.back_by ? `${p.trip.leave_at} to ${p.trip.back_by}` : `${p.trip.nights + 1} days`, 0)
+          : meter("Time", `${dur(p.total_minutes)} of ${dur(lim)}`, p.total_minutes / Math.max(1, lim)))));
+    if (p.trip) {
+      const tr = p.trip;
+      card.append(el("div", { class: "drive" },
+        el("p", {}, el("strong", { text: `${tr.km} km, about ${dur(tr.drive_min)} each way` }),
+          ` Leave ${tr.leave_at}${tr.back_by ? `, home by ${tr.back_by}` : ""}.`),
+        el("p", { class: "drive-costs", text: [`Drive about ${money(tr.travel_cost, cur)} there and back`,
+          tr.stay_cost ? `stay about ${money(tr.stay_cost, cur)} for ${tr.nights} night${tr.nights > 1 ? "s" : ""}` : "",
+          `stops ${money(p.total_cost, cur)}`].filter(Boolean).join(", ") + "." }),
+        tr.note && el("p", { class: "hint", text: tr.note })));
+    }
+    card.append(stopList(p, cur, readOnly, e));
+    (p.extra_days || []).forEach((d) => card.append(el("section", { class: "day-two" },
+      el("h3", { text: d.title }), d.summary && el("p", { class: "plan-summary", text: d.summary }), stopList(d, cur, true, e))));
+    if (p.backup) card.append(el("p", { class: "planb" }, el("strong", { text: "If it rains or a place is full: " }), p.backup));
 
-    const list = el("ol", { class: "stops" });
-    if (p.leave_by && p.stops.length) list.append(el("li", { class: "hop leave", text: `Leave by ${p.leave_by}. It's about ${p.first_leg_min} min to ${p.stops[0].title}.` }));
-    p.stops.forEach((s, i) => {
-      if (i > 0) list.append(el("li", { class: "hop", text: s.travel_cost > 0 ? `${s.travel_min} min ride, about ${money(s.travel_cost, cur)}` : `${s.travel_min} min walk` }));
-      const link = safeUrl(s.map_url);
-      const each = (p.people || 1) > 1 ? " each" : "";
-      const bits = [s.area, s.category.replace(/_/g, " "), s.cost > 0 ? `about ${money(s.cost, cur)}${each}` : "free", s.open_note].filter(Boolean);
-      const body = el("div", { class: "stop-body" },
-        el("h3", {}, link ? el("a", { href: link, target: "_blank", rel: "noopener", text: s.title }) : s.title),
-        el("p", { class: "stop-meta", text: bits.join(", ") }),
-        el("p", { class: "stop-why", text: s.why }));
-      const extra = [];
-      if (safeUrl(s.url)) extra.push(el("a", { href: s.url, target: "_blank", rel: "noopener", text: s.kind === "event" ? "Event page" : "Website" }));
-      if (s.source && s.source !== "OpenStreetMap") extra.push(el("span", { text: `From ${s.source}` }));
-      if (!readOnly) extra.push(el("button", { type: "button", class: "link", text: "Swap", onclick: () => send({ text: `Swap ${s.title} for something else` }, `Swap ${s.title} for something else`) }));
-      body.append(el("p", { class: "stop-note" }, extra));
-      body.style.setProperty("--sky", skyFor(s.start));
-      list.append(el("li", { class: "stop" }, el("div", { class: "stop-time" }, s.start, el("small", { text: s.end })), body));
-    });
-    card.append(list);
-
+    // the reasoning is there for anyone who wants it, folded away for everyone else
     const notes = el("div", { class: "notes" });
     const section = (title, items) => items.length && notes.append(el("div", {}, el("h4", { text: title }), el("ul", {}, items.map((x) => el("li", { text: x })))));
     section("Why this shape", [].concat(p.tradeoffs || []));
-    if (p.backup) section("Plan B", [p.backup]);
     section("Worth checking", (p.issues || []).map((i) => i.message));
     if ((e.assumptions || []).length) section("I assumed", e.assumptions);
     if ((p.sources || []).length) notes.append(el("p", { class: "sources", text: p.sources.join(". ") + "." }));
-    card.append(notes);
+    if (notes.childElementCount) card.append(el("details", { class: "why" }, el("summary", { text: "Why this plan" }), notes));
 
     const share = el("button", { type: "button", class: "pill", text: "Share", onclick: async (ev) => {
       const url = await shareUrl(e);
@@ -206,13 +232,35 @@
       savePlan(e, firstAsk || t.ask || ""); ev.target.textContent = "Saved"; ev.target.disabled = true;
     } });
     card.append(el("div", { class: "suggest" }, keep, share, cal,
-      readOnly ? [] : (config.quick_edits || []).map((q) => el("button", { type: "button", class: "pill", text: q, onclick: () => send({ text: q }, q) }))));
-    t.turn.insertBefore(card, t.trace);
-    if (readOnly) return;
+      readOnly || p.trip ? [] : (config.quick_edits || []).map((q) => el("button", { type: "button", class: "pill", text: q, onclick: () => send({ text: q }, q) }))));
+    if (!readOnly) {
+      // the plan on screen is the one a follow-up changes
+      previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title) };
+      text.placeholder = "Change something, or plan another day";
+    }
+    return card;
+  }
 
-    previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title) };
-    history.push({ role: "assistant", text: `Plan: ${p.stops.map((s) => s.title).join(", ")}` });
-    text.placeholder = "Change something, or plan another day";
+  function stopList(p, cur, readOnly, e) {
+    const list = el("ol", { class: "stops" });
+    if (p.leave_by && p.stops.length) list.append(el("li", { class: "hop leave", text: `Leave by ${p.leave_by}. It's about ${p.first_leg_min} min to ${p.stops[0].title}.` }));
+    p.stops.forEach((s, i) => {
+      if (i > 0) list.append(el("li", { class: "hop", text: s.travel_cost > 0 ? `${s.travel_min} min ride, about ${money(s.travel_cost, cur)}` : `${s.travel_min} min walk` }));
+      const link = safeUrl(s.map_url);
+      const each = (p.people || 1) > 1 ? " each" : "";
+      const bits = [s.area, s.category.replace(/_/g, " "), s.cost > 0 ? `about ${money(s.cost, cur)}${each}` : "free", s.open_note].filter(Boolean);
+      const body = el("div", { class: "stop-body" },
+        el("h3", {}, link ? el("a", { href: link, target: "_blank", rel: "noopener", text: s.title }) : s.title),
+        el("p", { class: "stop-meta", text: bits.join(", ") }),
+        s.why && el("p", { class: "stop-why", text: s.why }));
+      const extra = [];
+      if (safeUrl(s.url)) extra.push(el("a", { href: s.url, target: "_blank", rel: "noopener", text: s.kind === "event" ? "Event page" : "Website" }));
+      if (!readOnly && !p.trip) extra.push(el("button", { type: "button", class: "link", text: "Swap", onclick: () => send({ text: `Swap ${s.title} for something else` }, `Swap ${s.title} for something else`) }));
+      if (extra.length) body.append(el("p", { class: "stop-note" }, extra));
+      body.style.setProperty("--sky", skyFor(s.start));
+      list.append(el("li", { class: "stop" }, el("div", { class: "stop-time" }, s.start, el("small", { text: s.end })), body));
+    });
+    return list;
   }
 
   // ---------- saved plans: kept in this browser only ----------
@@ -319,7 +367,6 @@
     } catch (err) {
       if (err.name === "AbortError") { t.stop(); t.turn.remove(); return; }
       t.turn.insertBefore(el("p", { class: "say error", text: /fetch|network/i.test(err.message) ? "I couldn't reach the planner. Check your connection and try again." : err.message }), t.trace);
-      t.trace.remove();
     } finally {
       t.stop(); busy = false;
       if (t.leads) t.turn.append(t.leads);
@@ -331,9 +378,10 @@
     if (!line.trim()) return;
     let e; try { e = JSON.parse(line); } catch { return; }
     if (e.type === "step") step(t, e);
-    else if (e.type === "plan") renderPlan(t, e);
-    else if (e.type === "reply") renderReply(t, e);
-    else if (e.type === "clarify") renderClarify(t, e.questions, body);
+    else if (e.type === "status") t.say(e.text);
+    else if (e.type === "plan") { t.stop(); renderPlan(t, e); }
+    else if (e.type === "reply") { t.stop(); renderReply(t, e); }
+    else if (e.type === "clarify") { t.stop(); renderClarify(t, e.questions, body); }
     else if (e.type === "leads") renderLeads(t, e.events);
     else if (e.type === "days") renderDays(t, e);
     else if (e.type === "error") { t.turn.insertBefore(el("p", { class: "say error", text: e.message }), t.trace); }

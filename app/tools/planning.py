@@ -10,6 +10,7 @@ import math
 import re
 from datetime import date
 
+from app.contracts import ComposeOut
 from app.llm import LLMClient
 from app.schemas import Candidate, Issue, Plan, Preferences, Stop
 from app.tools import hours as opening
@@ -110,6 +111,11 @@ def interest_categories(interest: str) -> set[str]:
     return cats | extra.get(interest, set())
 
 
+def covers(c: Candidate, interest: str) -> bool:
+    """A stop covers an interest by its category or by a tag (a music museum covers music)."""
+    return c.category in interest_categories(interest) or interest in [t.lower() for t in c.tags]
+
+
 def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], weather: dict) -> list[Issue]:
     issues: list[Issue] = []
     wd = weekday(prefs)
@@ -158,11 +164,13 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
         add("over_time", "error", f"Takes {plan.total_minutes} minutes but you have {int(limit)}.")
     if plan.stops and to_min(plan.stops[-1].end) >= 23 * 60 + 30:
         add("too_late", "warning", "The plan runs close to midnight.")
-    covered = {candidates[s.candidate_id].category for s in plan.stops if s.candidate_id in candidates}
-    have = {c.category for c in candidates.values()}
+    used = [candidates[s.candidate_id] for s in plan.stops if s.candidate_id in candidates]
+    people = max(1, prefs.people)
+    affordable = [c for c in candidates.values() if c.cost_pp * people <= budget / 2]
     for interest in prefs.interests:
         cats = interest_categories(interest)
-        if cats and have & cats and not covered & cats and prefs.hours >= 3:
+        if (cats and any(covers(c, interest) for c in affordable) and not any(covers(c, interest) for c in used)
+                and prefs.hours >= 3):
             add("missing_interest", "error", f"You asked for {interest}, and there are options for it nearby, "
                                              f"but no stop covers it.")
     food_stops = sum(1 for s in plan.stops if s.kind == "food")
@@ -260,6 +268,23 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
         used.add(best.id)
         spent += best.cost_pp
         prev = best
+    # every interest the area can serve gets a stop: swap the weakest activity for the best match
+    if prefs.hours >= 3:
+        for interest in prefs.interests:
+            taken = {c.id for c, _, _ in picks}
+            if not interest_categories(interest) or any(covers(c, interest) for c, _, _ in picks):
+                continue
+            fits = [c for c in pool if covers(c, interest) and c.id not in taken and c.cost_pp * people <= prefs.budget / 2]
+            def sole(k: int) -> bool:   # stop k is the only one serving some other interest
+                c = picks[k][0]
+                return any(covers(c, i) and not any(covers(o, i) for j, (o, _, _) in enumerate(picks) if j != k)
+                           for i in prefs.interests if i != interest)
+            slots = [k for k, (c, _, _) in enumerate(picks) if c.kind != "food" and not sole(k)]
+            if not fits or not slots:
+                continue
+            best = max(fits, key=lambda c: _score(c, prefs, None, weather, prefs.budget / people, city))
+            k = slots[-1]
+            picks[k] = (best, best.duration_min, _why(best, prefs, 0))
     picks = _fit_time(picks, prefs, city)
     plan = schedule(picks, prefs, city)
     while plan.total_cost > prefs.budget and picks:
@@ -267,7 +292,9 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
         taken = {c.id for c, _, _ in picks}
         cheaper = [c for c in pool if c.id not in taken and c.cost_pp < picks[priciest][0].cost_pp]
         if cheaper:   # swap the priciest stop for the cheapest one left before giving up a stop
-            alt = min(cheaper, key=lambda c: (c.cost_pp, -_score(c, prefs, None, weather, 0, city)))
+            lost = [i for i in prefs.interests if covers(picks[priciest][0], i)]
+            alt = min(cheaper, key=lambda c: (-sum(covers(c, i) for i in lost), c.cost_pp,
+                                              -_score(c, prefs, None, weather, 0, city)))
             picks[priciest] = (alt, alt.duration_min, _why(alt, prefs, 0))
         elif len(picks) > 1:
             picks.pop(priciest)
@@ -323,7 +350,7 @@ def backup_text(plan: Plan, prefs: Preferences, candidates: list[Candidate], wea
 
 # ---------- model writer ----------
 
-COMPOSE_TASK = """Plan one realistic outing for the user, using ONLY places from the list you are given.
+COMPOSE_TASK = """Plan {n} realistic outing(s) for the user, using ONLY places from the list you are given.
 Each place line is: id | name | kind | category | area | cost per person | usual minutes | indoor/outdoor | notes.
 Rules:
 - Pick 2 to 5 stops by id, in the order they should happen. Use only ids from the list.
@@ -338,10 +365,13 @@ Rules:
 - Write to the user as "you". For each stop, "why" is one or two plain sentences on why it fits you. No prices or times.
 - "tradeoffs": 2 or 3 short sentences on what you chose over what, and why.
 - "backup": one sentence with a plan B if it rains or a place is full, naming a place from the list.
-Return only JSON: {"title": str, "summary": str, "stops": [{"id": str, "minutes": int, "why": str}],
-"tradeoffs": [str], "backup": str}"""
+- Every option must respect every limit on its own. Option 1 is the best fit. Make any others clearly different
+  (another area, a cheaper shape, indoors versus outdoors, a slower pace) and do not reuse option 1's main stop.
+- "label" names the option's shape in 2 to 4 plain words ("Slow and green", "Museum and a long lunch").
+Return only JSON: {{"options": [{{"label": str, "title": str, "summary": str,
+"stops": [{{"id": str, "minutes": int, "why": str}}], "tradeoffs": [str], "backup": str}}]}}"""
 
-REVISE_PREFIX = "Your last plan broke these checks. Fix them and return the full JSON again.\n"
+REVISE_PREFIX = "Fix option 1 and return the full JSON again, every option included.\n"
 
 
 def candidate_table(candidates: list[Candidate], currency: str, wd: int | None = None) -> str:
@@ -388,7 +418,19 @@ def compose_input(prefs: Preferences, candidates: list[Candidate], weather: dict
     return text
 
 
+def options_of(data: dict | None) -> list[dict]:
+    """The model's options as a list, whether it sent {"options": [...]} or one plan on its own."""
+    if not isinstance(data, dict):
+        return []
+    opts = data.get("options")
+    if isinstance(opts, list):
+        return [o for o in opts if isinstance(o, dict)][:3]
+    return [data] if "stops" in data else []
+
+
 def picks_from_model(data: dict, by_id: dict[str, Candidate]) -> tuple[list[tuple[Candidate, int, str]], list[str]]:
+    if isinstance(data, dict) and "options" in data:
+        data = (options_of(data) or [{}])[0]
     picks, unknown = [], []
     for row in (data.get("stops") or [])[:5]:
         if not isinstance(row, dict):
@@ -411,6 +453,9 @@ def _clean(text: str) -> str:
 
 
 def finish(plan: Plan, data: dict) -> Plan:
+    if isinstance(data, dict) and "options" in data:
+        data = (options_of(data) or [{}])[0]
+    plan.label = _clean(str(data.get("label", "")))[:40]
     plan.title = _clean(str(data.get("title", "")))[:80] or plan.title
     summary = _clean(str(data.get("summary", "")))
     if len(summary) > 360:   # cut at a sentence end, never mid-word
@@ -425,10 +470,12 @@ def finish(plan: Plan, data: dict) -> Plan:
 
 async def model_draft(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], weather: dict,
                       feedback: str = "", previous: dict | None = None, *, persona: str = "", change: str = "",
-                      on_screen: list[str] | None = None, max_tokens: int = 900) -> dict:
+                      on_screen: list[str] | None = None, max_tokens: int = 900, options: int = 1) -> dict:
+    n = 1 if change else max(1, min(options, 3))
     user = compose_input(prefs, candidates, weather, change, on_screen)
     if feedback and previous is not None:
-        user += f"\n\n{REVISE_PREFIX}{feedback}\nYour last plan: {json.dumps(previous, ensure_ascii=False)}"
-    system = (persona + "\n\n" if persona else "") + COMPOSE_TASK
-    return await llm.chat_json(system, user, max_tokens=max_tokens, temperature=0.4,
-                               label="revise" if feedback else "compose")
+        user += f"\n\n{REVISE_PREFIX}Option 1 broke these checks:\n{feedback}\nYour last answer: {json.dumps(previous, ensure_ascii=False)}"
+    system = (persona + "\n\n" if persona else "") + COMPOSE_TASK.format(n=n if n > 1 else "one")
+    out = await llm.chat_contract(system, user, ComposeOut, max_tokens=max_tokens, temperature=0.4,
+                                  label="revise" if feedback else "compose")
+    return out.model_dump()

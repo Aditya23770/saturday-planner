@@ -90,6 +90,12 @@ def score_day(summary: dict, events_that_day: int = 0) -> tuple[int, str]:
 
 
 def summarise(forecast: dict | None, start_hour: int, hours: float) -> dict:
+    """Rain risk and temperature inside the planned window, checked against WeatherOut before it is used."""
+    from app.contracts import WeatherOut
+    return WeatherOut.model_validate(_summarise(forecast, start_hour, hours)).model_dump()
+
+
+def _summarise(forecast: dict | None, start_hour: int, hours: float) -> dict:
     """Rain risk and temperature inside the planned window, plus which hours to keep indoors."""
     if not forecast or not forecast.get("hours"):
         return {"known": False, "text": "Forecast unavailable, so the plan keeps an indoor backup.",

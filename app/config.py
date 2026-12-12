@@ -55,7 +55,7 @@ def load_settings() -> Settings:
         llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
         llm_timeout=_float("LLM_TIMEOUT_SECONDS", 25),
         router_max_tokens=_int("LLM_MAX_TOKENS_ROUTER", 450),
-        compose_max_tokens=_int("LLM_MAX_TOKENS_COMPOSE", 900),
+        compose_max_tokens=_int("LLM_MAX_TOKENS_COMPOSE", 1800),
         max_revisions=_int("MAX_REVISIONS", 2),
         history_window=_int("HISTORY_WINDOW", 2),
         search_api_key=os.getenv("SEARCH_API_KEY", "").strip(),
