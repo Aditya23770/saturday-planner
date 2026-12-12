@@ -48,7 +48,11 @@ Open http://localhost:8000. Without a model key it still plans, using the rule-b
 pytest                                   # unit and flow tests; every outside service is faked
 python benchmarks/run_evals.py           # guardrail routing and plan checks, offline
 python benchmarks/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
+python benchmarks/regression.py          # 28-question regression set, offline
+python benchmarks/regression.py --url https://saturday-planner-pi.vercel.app --json report.json   # live, paced under the rate limit
 ```
+
+The regression set ([`benchmarks/regression_cases.json`](benchmarks/regression_cases.json)) covers guardrails, core plans, diet and access needs, best-day ranges, groups and children, and follow-up edits. Each question is scored on several checks (route, budget, time, stop order, city, day, diet and access flags, group size, adults-only stops) and passes only when all of them do. Three questions need the model and run only live. The **Live evaluation** GitHub Action runs the same set against a deployed URL and keeps the report.
 
 ## Configuration
 

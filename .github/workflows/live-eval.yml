@@ -1,0 +1,38 @@
+name: Live evaluation
+
+# Runs the 28-question regression set against a deployed URL. Started by hand (or by a schedule you add);
+# it is paced under the app's rate limit of 10 questions a minute, so a run takes a few minutes.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Deployed app to test
+        default: https://saturday-planner-pi.vercel.app
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Run the regression set
+        run: |
+          set -o pipefail
+          python benchmarks/regression.py --url "${{ inputs.url }}" --json report.json | tee out.txt
+      - name: Write the summary
+        if: always()
+        run: |
+          { echo '### Live evaluation'; echo; echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-eval-report
+          path: report.json
