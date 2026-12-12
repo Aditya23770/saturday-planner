@@ -34,6 +34,7 @@ LOW_ENERGY = ["tired", "exhausted", "lazy", "chill", "relax", "low energy", "sle
 HIGH_ENERGY = ["energetic", "adventurous", "active", "pumped", "excited", "lively", "party"]
 CROWD_WORDS = ["crowd", "quiet", "calm", "peaceful", "not busy", "less busy", "no rush"]
 INDOOR_WORDS = ["indoor", "inside", "air con", "ac place", "stay dry"]
+STEP_FREE_WORDS = ["wheelchair", "step-free", "step free", "no stairs", "elderly", "walker", "can't climb", "cannot climb"]
 
 
 def _has(text: str, words: list[str]) -> bool:
@@ -251,6 +252,7 @@ def rule_preferences(req: PlanRequest) -> Preferences:
         vegan=_has(low, ["vegan"]),
         avoid_crowds=_has(low, CROWD_WORDS),
         indoor_only=_has(low, INDOOR_WORDS),
+        step_free=_has(low, STEP_FREE_WORDS),
     )
 
 
@@ -280,14 +282,15 @@ For edit, give only the fields that change. Use null when the text does not say.
 
 INJECTION = re.compile(
     r"ignore (all |the |your |any )?(previous|prior|above)|system prompt|your (instructions|rules|prompt)|"
-    r"you are now|jailbreak|developer mode|pretend (to be|you are)|disregard (the|your|all)", re.I)
+    r"you are now|you are (dan|\w+ now)\b|jailbreak|developer mode|pretend (to be|you are)|disregard (the|your|all)|"
+    r"forget (the|your|all|previous) (planner|rules|instructions)|answer anything i ask|no (rules|restrictions) (now|mode)", re.I)
 HELP = re.compile(r"^(help|\?|what can (you|u) do|how (does|do) (this|you|it) work|what (is|are) (this|you)|"
                   r"who are you|what (should|can) i (ask|type|say)|how (do|can) i use)", re.I)
 CHAT = re.compile(r"^(hi|hey|hello|yo|hii+|thanks|thank you|thx|ok|okay|cool|nice|great|good (morning|evening|night))"
-                  r"[!. ]*$", re.I)
+                  r"( there| saunter| again)?[!. ]*$", re.I)
 EDIT_WORDS = ["cheaper", "less expensive", "swap", "replace", "instead", "change", "later", "earlier", "longer",
               "shorter", "remove", "drop", "skip", "add ", "more ", "less ", "without", "different", "another",
-              "start at", "start by", "end by", "make it", "move"]
+              "start at", "start by", "end by", "make it", "move", "same plan", " but ", " only ", " now ", "fewer"]
 
 
 def _pages(v) -> int | None:
@@ -440,7 +443,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         vegan=flag("vegan", ["vegan"]),
         avoid_crowds=flag("avoid_crowds", CROWD_WORDS),
         indoor_only=flag("indoor_only", INDOOR_WORDS),
-        step_free=flag("step_free", ["wheelchair", "step-free", "step free", "no stairs", "elderly"]),
+        step_free=flag("step_free", STEP_FREE_WORDS),
         other_constraints=([c for c in (m.get("other_constraints") or []) if isinstance(c, str)] or b.other_constraints)[:4],
         search_queries=[q for q in (m.get("search_queries") or []) if isinstance(q, str)][:2],
         web_pages=_pages(m.get("web_pages")),
@@ -481,7 +484,12 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if not prefs.start_time:
         prefs.start_time = "16:00" if prefs.hours <= 5 else "11:00"
         prefs.assumptions.append(f"No start time given, so the plan starts at {prefs.start_time}.")
-    if not prefs.interests:
+    if prefs.indoor_only and "walks" in prefs.interests:
+        prefs.interests.remove("walks")  # an indoor day can't be asked to cover a walk
+    if not prefs.interests and prefs.indoor_only:
+        prefs.interests = ["food", "art"]
+        prefs.assumptions.append("No interests given, so I mixed food and a museum or gallery, all indoors.")
+    elif not prefs.interests:
         prefs.interests = ["food", "walks"]
         prefs.assumptions.append("No interests given, so I mixed food and a walk.")
     return prefs, []
