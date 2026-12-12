@@ -74,6 +74,15 @@ def schedule(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: 
 
 # ---------- validate_plan ----------
 
+def interest_categories(interest: str) -> set[str]:
+    """The place categories that count as covering an interest (events count for the evening-out ones)."""
+    from app.tools.places import ACTIVITY_QUERIES
+    cats = {cat for _, cat, _ in ACTIVITY_QUERIES.get(interest, [])}
+    extra = {"walks": {"garden", "lake", "viewpoint"}, "music": {"event", "pub"}, "comedy": {"event", "theatre"},
+             "theatre": {"event"}, "movies": {"event"}, "books": {"library"}}
+    return cats | extra.get(interest, set())
+
+
 def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], weather: dict) -> list[Issue]:
     issues: list[Issue] = []
 
@@ -114,6 +123,19 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
         add("over_time", "error", f"Takes {plan.total_minutes} minutes but you have {int(limit)}.")
     if plan.stops and to_min(plan.stops[-1].end) >= 23 * 60 + 30:
         add("too_late", "warning", "The plan runs close to midnight.")
+    covered = {candidates[s.candidate_id].category for s in plan.stops if s.candidate_id in candidates}
+    have = {c.category for c in candidates.values()}
+    for interest in prefs.interests:
+        cats = interest_categories(interest)
+        if cats and have & cats and not covered & cats and prefs.hours >= 3:
+            add("missing_interest", "error", f"You asked for {interest}, and there are options for it nearby, "
+                                             f"but no stop covers it.")
+    food_stops = sum(1 for s in plan.stops if s.kind == "food")
+    if len(plan.stops) >= 3 and food_stops > (len(plan.stops) + 1) // 2 and set(prefs.interests) - {"food"}:
+        add("food_heavy", "error", f"{food_stops} of {len(plan.stops)} stops are places to eat; "
+                                   f"mix in what else you asked for.")
+    if prefs.hours >= 4 and plan.total_minutes < 0.6 * limit and prefs.energy != "low":
+        add("underfilled", "warning", f"The plan fills {plan.total_minutes // 60}h of your {prefs.hours:g}h.")
     if "food" in prefs.interests and not any(s.kind == "food" for s in plan.stops):
         add("no_food", "warning", "You mentioned food but the plan has no food stop.")
     if prefs.energy == "low" and len(plan.stops) > 4:
@@ -333,7 +355,9 @@ def _clean(text: str) -> str:
 def finish(plan: Plan, data: dict) -> Plan:
     plan.title = _clean(str(data.get("title", "")))[:80] or plan.title
     plan.summary = _clean(str(data.get("summary", "")))[:300] or plan.summary
-    plan.tradeoffs = [_clean(str(t))[:240] for t in (data.get("tradeoffs") or []) if t][:3]
+    raw = data.get("tradeoffs") or []
+    raw = [raw] if isinstance(raw, str) else raw   # a model sometimes returns one string, not a list
+    plan.tradeoffs = [_clean(str(t))[:240] for t in raw if t][:3]
     plan.backup = _clean(str(data.get("backup", "")))[:300]
     return plan
 

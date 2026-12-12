@@ -173,3 +173,15 @@ def test_places_fall_back_to_nominatim_when_overpass_is_busy(world, monkeypatch)
     got = {c.name: c for c in asyncio.run(go())}
     assert got["Glen's Bakehouse"].category == "cafe" and got["Glen's Bakehouse"].area == "Ashok Nagar"
     assert got["Cubbon Park"].category == "park" and got["Cubbon Park"].cost_pp == 0
+
+
+def test_checker_flags_a_missing_interest_and_a_cafe_crawl():
+    from app.schemas import Candidate, Plan, Preferences, Stop
+    from app.tools.planning import validate
+    c = {i: Candidate(id=i, name=i, kind=k, category=cat, cost_pp=100, duration_min=60, indoor=True)
+         for i, k, cat in [("a", "food", "cafe"), ("b", "food", "cafe"), ("d", "food", "cafe"), ("e", "activity", "bookshop")]}
+    stops = [Stop(candidate_id=i, start=f"{11 + n}:00", end=f"{11 + n}:50", kind="food") for n, i in enumerate("abd")]
+    plan = Plan(stops=stops, total_cost=300, total_minutes=180)
+    prefs = Preferences(city="Pune", budget=3000, currency="INR", hours=5, interests=["books", "food"])
+    codes = {i.code for i in validate(plan, prefs, c, {})}
+    assert {"missing_interest", "food_heavy"} <= codes

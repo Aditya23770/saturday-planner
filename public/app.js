@@ -184,7 +184,7 @@
 
     const notes = el("div", { class: "notes" });
     const section = (title, items) => items.length && notes.append(el("div", {}, el("h4", { text: title }), el("ul", {}, items.map((x) => el("li", { text: x })))));
-    section("Why this shape", p.tradeoffs || []);
+    section("Why this shape", [].concat(p.tradeoffs || []));
     if (p.backup) section("Plan B", [p.backup]);
     section("Worth checking", (p.issues || []).map((i) => i.message));
     if ((e.assumptions || []).length) section("I assumed", e.assumptions);

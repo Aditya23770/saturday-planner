@@ -48,11 +48,12 @@ def test_checker_sends_problems_back_and_model_fixes(settings, world):
     bad = {"title": "t", "stops": [{"id": "osm-n6", "minutes": 60, "why": "mall"},
                                    {"id": "osm-n4", "minutes": 60, "why": "meat"}]}
     good = {"title": "t", "stops": [{"id": "osm-n1", "minutes": 60, "why": "walk"},
-                                    {"id": "osm-n7", "minutes": 60, "why": "veg"}]}
+                                    {"id": "osm-n7", "minutes": 60, "why": "veg"},
+                                    {"id": "osm-w5", "minutes": 80, "why": "music"}]}
     fake = FakeLLM(replies=[bad, good])
     events = run(BRIEF, settings, world, fake)
     plan = final_plan(events)["plan"]
-    assert [s["candidate_id"] for s in plan["stops"]] == ["osm-n1", "osm-n7"]
+    assert [s["candidate_id"] for s in plan["stops"]] == ["osm-n1", "osm-n7", "osm-w5"]
     assert any(e["type"] == "step" and e["id"] == "check0" and e["status"] == "failed" for e in events)
     assert "not vegetarian" in fake.seen[-1] and "crowded" in fake.seen[-1]
 
