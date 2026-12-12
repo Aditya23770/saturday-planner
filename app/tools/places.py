@@ -21,9 +21,11 @@ from app.tools.geo import USER_AGENT, haversine_km
 # (kumi.systems, private.coffee) were dropped. When Overpass is busy, Nominatim's search answers instead.
 OVERPASS = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
 NOMINATIM = "https://nominatim.openstreetmap.org/search"
-# interest -> the words Nominatim understands for that kind of place (its "special phrases")
-NOMINATIM_TERMS = {"walks": "park", "art": "museum", "books": "bookshop", "movies": "cinema", "theatre": "theatre",
-                   "music": "pub", "history": "monument", "shopping": "market", "games": "arcade", "comedy": "theatre"}
+# interest -> the OpenStreetMap tag Nominatim searches for ("[shop=books]" finds bookshops; plain words often don't)
+NOMINATIM_TERMS = {"walks": "[leisure=park]", "art": "[tourism=museum]", "books": "[shop=books]",
+                   "movies": "[amenity=cinema]", "theatre": "[amenity=theatre]", "music": "[amenity=pub]",
+                   "history": "[historic=monument]", "shopping": "[amenity=marketplace]",
+                   "games": "[leisure=amusement_arcade]", "comedy": "[amenity=theatre]"}
 CURATED_PATH = Path(__file__).resolve().parent.parent / "data" / "curated.json"
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
 CACHE_SECONDS = 6 * 3600
@@ -201,9 +203,9 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
                            http: httpx.AsyncClient) -> list[dict]:
     """Search a box around the point for each kind of place, one call a second as Nominatim asks.
     Rows come back shaped like Overpass elements, so the rest of the tool reads them the same way."""
-    terms = ["vegetarian restaurant" if vegetarian else "restaurant", "cafe"]
-    terms += [NOMINATIM_TERMS[i] for i in interests if i in NOMINATIM_TERMS] or ["park", "museum"]
-    terms = list(dict.fromkeys(terms))[:3]
+    # what they asked for first, then food; the vegetarian check happens later on the tags
+    terms = [NOMINATIM_TERMS[i] for i in interests if i in NOMINATIM_TERMS][:2] or ["[leisure=park]", "[tourism=museum]"]
+    terms = list(dict.fromkeys(terms + ["[amenity=restaurant]", "[amenity=cafe]"]))[:4]
     d_lat, d_lon = radius / 111_000, radius / (111_000 * max(0.2, abs(math.cos(math.radians(lat)))))
     box = f"{lon - d_lon},{lat + d_lat},{lon + d_lon},{lat - d_lat}"
     out: list[dict] = []

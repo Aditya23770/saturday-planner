@@ -241,7 +241,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         sources.append(f"Event leads from {ev[1].replace(' (cached)', '')}")
         yield {"type": "leads", "events": [{"name": c.name, "url": c.url, "note": c.note} for c in leads]}
 
-    candidates = list(found) + leads
+    # a listing page ("events in Pune this weekend") is a lead to browse, not a stop to put in the plan
+    candidates = list(found) + [c for c in leads if not events_tool.is_listing(c.name, c.url)]
     by_id = {c.id: c for c in candidates}
     on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
     change = (route.edit or req.text) if is_edit else ""

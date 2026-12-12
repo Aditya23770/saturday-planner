@@ -30,6 +30,16 @@ _CACHE: dict[str, tuple[float, list[Candidate], str]] = {}
 NOISE = re.compile(r"\b(login|sign in|privacy|careers|terms)\b", re.I)
 
 
+LISTING = re.compile(r"\b(book tickets|things to do|events? (in|this|near)|this weekend|upcoming|top \d+|best \d+|"
+                     r"what'?s on|calendar|all events)\b", re.I)
+
+
+def is_listing(title: str, url: str) -> bool:
+    """True for a page that lists many events rather than describing one."""
+    path = url.split("?")[0].rstrip("/").lower()
+    return bool(LISTING.search(title)) or path.endswith(("/events", "/this-weekend")) or "-this-weekend-" in path
+
+
 def sites_for(currency: str) -> list[str]:
     return INDIA_SITES if currency == "INR" else GLOBAL_SITES
 

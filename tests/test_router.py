@@ -185,3 +185,10 @@ def test_checker_flags_a_missing_interest_and_a_cafe_crawl():
     prefs = Preferences(city="Pune", budget=3000, currency="INR", hours=5, interests=["books", "food"])
     codes = {i.code for i in validate(plan, prefs, c, {})}
     assert {"missing_interest", "food_heavy"} <= codes
+
+
+def test_listing_pages_are_leads_not_stops():
+    from app.tools.events import is_listing
+    assert is_listing("Book Tickets for Food Drinks in Pune Now!", "https://www.district.in/events/food-drinks-this-weekend-in-pune")
+    assert is_listing("Things to do in Pune this weekend", "https://allevents.in/pune/this-weekend")
+    assert not is_listing("Prateek Kuhad live at Phoenix", "https://www.district.in/events/prateek-kuhad-live-pune-2026")
