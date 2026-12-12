@@ -38,6 +38,7 @@ class World:
         self.weather_ok = True
         self.rain_hours: tuple = ()
         self.search_ok = True
+        self.nominatim_pois: list[dict] = []
         self.calls: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -54,6 +55,8 @@ class World:
                 {"title": "Acoustic evening at Domlur", "url": "https://allevents.in/bangalore/acoustic-1",
                  "description": "Sat 8 PM, unplugged set"}]}})
         if host == "nominatim.openstreetmap.org":
+            if request.url.params.get("bounded") == "1":
+                return httpx.Response(200, json=self.nominatim_pois)
             return httpx.Response(200, json=[{"lat": "15.0", "lon": "74.0"}])
         return httpx.Response(404)
 

@@ -155,3 +155,21 @@ def test_budget_currency_words():
     assert parse_budget("NYC 4 hours 90 bucks") == (90, "USD")
     assert parse_budget("Paris, 3 hours, 60 euros") == (60, "EUR")
     assert parse_budget("Pune, 2 hours, rs 300") == (300, "INR")
+
+
+def test_places_fall_back_to_nominatim_when_overpass_is_busy(world, monkeypatch):
+    import asyncio, httpx
+    from app.tools import places
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(places.asyncio, "sleep", lambda s: real_sleep(0))
+    world.overpass_ok = False
+    world.nominatim_pois = [{"osm_type": "node", "osm_id": 1, "lat": "12.97", "lon": "77.60", "category": "amenity",
+                             "type": "cafe", "name": "Glen's Bakehouse", "address": {"suburb": "Ashok Nagar"}},
+                            {"osm_type": "way", "osm_id": 2, "lat": "12.98", "lon": "77.59", "category": "leisure",
+                             "type": "park", "name": "Cubbon Park", "extratags": {"fee": "no"}}]
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(world.handler)) as http:
+            return await places.osm_places(12.97, 77.59, ["walks"], False, "INR", http)
+    got = {c.name: c for c in asyncio.run(go())}
+    assert got["Glen's Bakehouse"].category == "cafe" and got["Glen's Bakehouse"].area == "Ashok Nagar"
+    assert got["Cubbon Park"].category == "park" and got["Cubbon Park"].cost_pp == 0

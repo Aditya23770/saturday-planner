@@ -7,6 +7,7 @@ and the trace says so. Results are cached per warm serverless instance, since pl
 
 import asyncio
 import json
+import math
 import time
 from pathlib import Path
 
@@ -16,10 +17,13 @@ from app.schemas import Candidate
 from app.tools.costs import typical
 from app.tools.geo import USER_AGENT, haversine_km
 
-# Public Overpass servers, raced: the first good answer wins. overpass.kumi.systems was dropped after it
-# started returning an HTML page instead of JSON.
-OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter",
-            "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+# Public Overpass servers, raced: the first good answer wins. Mirrors that answered with HTML error pages
+# (kumi.systems, private.coffee) were dropped. When Overpass is busy, Nominatim's search answers instead.
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+NOMINATIM = "https://nominatim.openstreetmap.org/search"
+# interest -> the words Nominatim understands for that kind of place (its "special phrases")
+NOMINATIM_TERMS = {"walks": "park", "art": "museum", "books": "bookshop", "movies": "cinema", "theatre": "theatre",
+                   "music": "pub", "history": "monument", "shopping": "market", "games": "arcade", "comedy": "theatre"}
 CURATED_PATH = Path(__file__).resolve().parent.parent / "data" / "curated.json"
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
 CACHE_SECONDS = 6 * 3600
@@ -140,7 +144,11 @@ async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: b
     if cached and time.time() - cached[0] < CACHE_SECONDS:
         elements = cached[1]
     else:
-        elements = await _fetch_overpass(query, http, timeout)
+        try:
+            elements = await _fetch_overpass(query, http, min(timeout, 4.5))
+        except Exception:
+            # Overpass is often at capacity: fall back to Nominatim's search, a few polite calls
+            elements = await _fetch_nominatim(lat, lon, radius, interests, vegetarian, http)
         _CACHE[key] = (time.time(), elements)
     centre = (lat, lon)
     best: dict[str, tuple[float, Candidate]] = {}
@@ -187,6 +195,40 @@ async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 
         for t in tasks:
             t.cancel()
     raise error or RuntimeError("Overpass returned nothing.")
+
+
+async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[str], vegetarian: bool,
+                           http: httpx.AsyncClient) -> list[dict]:
+    """Search a box around the point for each kind of place, one call a second as Nominatim asks.
+    Rows come back shaped like Overpass elements, so the rest of the tool reads them the same way."""
+    terms = ["vegetarian restaurant" if vegetarian else "restaurant", "cafe"]
+    terms += [NOMINATIM_TERMS[i] for i in interests if i in NOMINATIM_TERMS] or ["park", "museum"]
+    terms = list(dict.fromkeys(terms))[:3]
+    d_lat, d_lon = radius / 111_000, radius / (111_000 * max(0.2, abs(math.cos(math.radians(lat)))))
+    box = f"{lon - d_lon},{lat + d_lat},{lon + d_lon},{lat - d_lat}"
+    out: list[dict] = []
+    for i, term in enumerate(terms):
+        if i:
+            await asyncio.sleep(1.05)
+        try:
+            r = await http.get(NOMINATIM, headers={"User-Agent": USER_AGENT}, timeout=3, params={
+                "q": term, "format": "jsonv2", "limit": 15, "bounded": 1, "viewbox": box,
+                "extratags": 1, "addressdetails": 1})
+            r.raise_for_status()
+            rows = r.json()
+        except Exception:
+            continue
+        for row in rows:
+            tags = {k: v for k, v in (row.get("extratags") or {}).items() if isinstance(v, str)}
+            tags[row.get("category", "amenity")] = row.get("type", "")
+            tags["name"] = row.get("name") or ""
+            addr = row.get("address") or {}
+            tags.setdefault("addr:suburb", addr.get("suburb") or addr.get("neighbourhood") or "")
+            out.append({"type": row.get("osm_type", "node"), "id": row.get("osm_id"),
+                        "lat": float(row["lat"]), "lon": float(row["lon"]), "tags": tags})
+    if not out:
+        raise RuntimeError("Nominatim returned nothing.")
+    return out
 
 
 def curated_places(city: str, currency: str) -> list[Candidate]:
