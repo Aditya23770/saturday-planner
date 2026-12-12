@@ -285,7 +285,7 @@ Rules:
 - Fit the occasion: a date wants a calm, nice spot; family wants easy and seated; a visitor wants local character.
 - Keep outdoor stops out of rainy hours. Group stops that are close to each other.
 - An "event" is a lead found on the web for that day: use at most one, only if it clearly fits.
-- If "change" is given, keep the plan on screen and change only what it asks, then explain the change in "summary".
+- If "change" is given, keep the plan on screen and change only what it asks, then explain the change in "summary" in one or two short sentences.
 - Write to the user as "you". For each stop, "why" is one or two plain sentences on why it fits you. No prices or times.
 - "tradeoffs": 2 or 3 short sentences on what you chose over what, and why.
 - "backup": one sentence with a plan B if it rains or a place is full, naming a place from the list.
@@ -354,7 +354,10 @@ def _clean(text: str) -> str:
 
 def finish(plan: Plan, data: dict) -> Plan:
     plan.title = _clean(str(data.get("title", "")))[:80] or plan.title
-    plan.summary = _clean(str(data.get("summary", "")))[:300] or plan.summary
+    summary = _clean(str(data.get("summary", "")))
+    if len(summary) > 360:   # cut at a sentence end, never mid-word
+        summary = summary[:360].rsplit(". ", 1)[0].rstrip(".") + "."
+    plan.summary = summary or plan.summary
     raw = data.get("tradeoffs") or []
     raw = [raw] if isinstance(raw, str) else raw   # a model sometimes returns one string, not a list
     plan.tradeoffs = [_clean(str(t))[:240] for t in raw if t][:3]

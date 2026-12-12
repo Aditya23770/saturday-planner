@@ -1,3 +1,4 @@
+import os
 """HTTP layer: one streaming endpoint for plans, a health check, and the page itself."""
 
 import json
@@ -8,7 +9,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import HTTPException, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -75,7 +76,9 @@ async def health() -> dict:
 
 @app.get("/api/diag")
 async def diag(request: Request) -> dict:
-    """Runs each data tool once for Bangalore and reports what answered. No secrets in the output."""
+    """Runs each data tool once for Bangalore and reports what answered. Off unless DIAG=1 is set."""
+    if os.getenv("DIAG") != "1":
+        raise HTTPException(status_code=404)
     from app.tools import events, places, weather
     settings = load_settings()
     if _limited("diag:" + _client_ip(request), 3):

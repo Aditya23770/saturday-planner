@@ -26,3 +26,14 @@ Local pytest (fake internet and fake LLM) for every branch, then a push, then on
 - **Date logic:** if Saturday has passed, plan the next one; "tomorrow", a weekday or a date also work.
 
 Queued for round 2: best day in a date range (compare the weather and events for each day, suggest one, and respect the user's choice).
+
+## What testing changed
+
+- Evals found two bugs before launch: "hours 120 pounds" was read as ₹120 (the word "hours" ends in "rs"), and the
+  rule fallback could ship an over-budget plan. Both fixed, with tests.
+- Live, Overpass mirrors were at capacity or returned HTML errors from Vercel. Places now fall back to Nominatim,
+  searched by OSM tag ("[shop=books]"), one call a second.
+- The first live plan for "books, food and a long walk" was three cafes. The checker now sends back a plan that
+  misses an interest with options nearby, or that is mostly food.
+- Event listing pages ("events in Pune this weekend") are shown as leads, never placed in the plan as a stop.
+- Web context is the model's call: 0 to 3 pages per search (EVENTS_RESULTS caps it), cached for six hours.
