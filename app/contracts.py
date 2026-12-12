@@ -93,6 +93,8 @@ class RouterOut(Contract):
     search_queries: Annotated[StrList, BeforeValidator(_cap(2))] = []
     web_pages: Annotated[int | None, Field(ge=0, le=3)] = None
     trip: Annotated[Literal["city", "day_trip", "weekend"] | None, BeforeValidator(_lower), BeforeValidator(_blank_none)] = None
+    days: Annotated[int | None, Field(ge=1, le=14)] = None
+    moods: Annotated[StrList, BeforeValidator(_cap(3))] = []
     ask: Annotated[list[AskOut], BeforeValidator(_list), BeforeValidator(_cap(3))] = []
     status: Text(120) = ""
 
@@ -120,6 +122,14 @@ class OptionOut(Contract):
     summary: Text(600) = ""
     stops: Annotated[list[StopOut], Field(min_length=1, max_length=6)]
     tradeoffs: Annotated[StrList, BeforeValidator(_cap(4))] = []
+    backup: Text(400) = ""
+
+
+class WriterOut(Contract):
+    """The writer agent (generateFinalPlan): the words for a plan that is already chosen and checked."""
+    summary: Text(600) = ""
+    why: Annotated[dict[Annotated[str, Field(max_length=80)], Text(500)], Field(max_length=6)] = {}
+    tradeoffs: Annotated[StrList, BeforeValidator(_cap(3))] = []
     backup: Text(400) = ""
 
 
@@ -155,6 +165,9 @@ class SpotIn(Contract):
     minutes: Annotated[int, Field(ge=10, le=300)]
     cost: Annotated[float, Field(ge=0)]
     indoor: bool = False
+    speciality: Annotated[str, Field(max_length=160)] = ""
+    best_time: Literal["", "sunrise", "morning", "afternoon", "sunset", "evening", "night"] = ""
+    opens: Annotated[str, Field(pattern=r"^$|^([01]\d|2[0-3]):[0-5]\d$")] = ""
 
 
 class GetawayIn(Contract):
@@ -167,6 +180,7 @@ class GetawayIn(Contract):
     kind: str
     best_for: list[str]
     stay: Annotated[float, Field(ge=0)]
+    speciality: Annotated[str, Field(max_length=200)] = ""
     spots: Annotated[list[SpotIn], Field(min_length=2)]
 
 
@@ -293,6 +307,24 @@ class CuratedRow(Contract):
     veg: bool | None = None
     note: str = ""
     tags: StrList = []
+    speciality: Annotated[str, Field(max_length=160)] = ""
+    best_time: Literal["", "sunrise", "morning", "afternoon", "sunset", "evening", "night"] = ""
+
+
+class MoodRow(Contract):
+    """One row of app/data/moods.json."""
+    id: Annotated[str, Field(pattern=r"^[a-z_]{3,30}$")]
+    label: Annotated[str, Field(min_length=2, max_length=30)]
+    description: Annotated[str, Field(min_length=10, max_length=160)]
+    interests: Annotated[list[Annotated[str, Field(max_length=20)]], Field(max_length=6)] = []
+    energy: Literal["low", "medium", "high"] | None = None
+    quiet: bool = False
+    indoor: bool = False
+    kids: bool = False
+    occasion: Annotated[str, Field(max_length=30)] = ""
+    best_time: Literal["", "sunrise", "morning", "afternoon", "sunset", "evening", "night"] = ""
+    getaway_kinds: list[str] = []
+    words: list[str] = []
 
 
 class ExampleItem(Contract):

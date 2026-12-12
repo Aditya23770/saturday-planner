@@ -66,7 +66,7 @@ def test_edit_keeps_the_old_plan_and_changes_one_thing(settings, world):
     plan = final_plan(out)
     assert plan["edited"] and plan["prefs"]["city"] == "Bangalore" and plan["prefs"]["vegetarian"]
     assert plan["prefs"]["date"] == "2026-12-19"
-    assert "Change: <user>swap the park" in fake.seen[-1] and "osm-n1, osm-n3" in fake.seen[-1]
+    assert "Change: <user>swap the park" in fake.planner_seen[0] and "osm-n1, osm-n3" in fake.planner_seen[0]
 
 
 def test_edit_without_model_is_detected_by_rules(settings, world):

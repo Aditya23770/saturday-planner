@@ -76,6 +76,67 @@ def parse_start(text: str) -> str | None:
     return None
 
 
+def _clock(hour: str, minute: str | None, half: str | None) -> int | None:
+    h, m = int(hour), int(minute or 0)
+    if half == "pm" and h < 12:
+        h += 12
+    if half == "am" and h == 12:
+        h = 0
+    return h * 60 + m if 0 <= h < 24 and 0 <= m < 60 else None
+
+
+_T = r"(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?"
+
+
+def parse_window(text: str) -> tuple[str, str] | None:
+    """A time range: "6 am to 9 am", "6-9 pm", "10 to 4pm", "14:00 till 18:30". Returns ("HH:MM", "HH:MM")."""
+    low = text.lower()
+    m = re.search(r"\b" + _T + r"\s*(?:-|–|to|till|until)\s*" + _T + r"(?!\s*(?:hours?|hrs?|h\b|days?|people|km))", low)
+    if not m:
+        return None
+    h1, m1, a1, h2, m2, a2 = m.groups()
+    if not (a1 or a2 or m1 or m2):   # "2 to 3" alone is a count, not a time
+        return None
+    end = _clock(h2, m2, a2)
+    start = _clock(h1, m1, a1 or a2)
+    if start is not None and end is not None and not a1 and a2 and start >= end:
+        start = _clock(h1, m1, "am")     # "10 to 4pm" starts in the morning
+    if start is None or end is None or end <= start:
+        return None
+    return f"{start // 60:02d}:{start % 60:02d}", f"{end // 60:02d}:{end % 60:02d}"
+
+
+def parse_until(text: str) -> str | None:
+    """An end time on its own: "till 6pm", "until 18:00", "back by 7 pm", "done before 9"."""
+    m = re.search(r"\b(?:till|until|untill|before|back by|home by|done by|free till|free until)\s+" + _T, text.lower())
+    if not m:
+        return None
+    h, mi, half = m.groups()
+    if not half and int(h) < 9:
+        half = "pm"          # "till 6" on an outing means the evening
+    end = _clock(h, mi, half)
+    return f"{end // 60:02d}:{end % 60:02d}" if end else None
+
+
+def bare_budget(text: str) -> float | None:
+    """A lone amount with no currency or word around it ("Bangalore Saturday 3000"), read as the budget.
+    Only when exactly one number of 100 or more stands alone, so times, counts, years and distances stay out."""
+    low = text.lower().replace(",", "")
+    found = []
+    for m in re.finditer(r"(?<![\d.:₹$€£])\b(\d{3,7})(k?)\b(?![\d.:])", low):
+        after, before = low[m.end():m.end() + 14], low[max(0, m.start() - 12):m.start()]
+        if re.match(r"\s*(?:am|pm|hours?|hrs?|h\b|mins?|minutes|days?|nights?|people|pax|km|kms|m\b|metres|meters|"
+                    r"years?|yrs?|st\b|nd\b|rd\b|th\b|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", after):
+            continue
+        if re.search(r"(?:from|at|till|until|by|after|before|in|of)\s*$", before):
+            continue
+        n = int(m.group(1)) * (1000 if m.group(2) else 1)
+        if 1900 <= n <= 2100 and not m.group(2) and re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", low):
+            continue      # "20 Dec 2026" is a date
+        found.append(n)
+    return float(found[0]) if len(found) == 1 and found[0] >= 100 else None
+
+
 def parse_budget(text: str) -> tuple[float | None, str | None]:
     low = text.lower().replace(",", "")
     patterns = [
@@ -87,15 +148,43 @@ def parse_budget(text: str) -> tuple[float | None, str | None]:
         (r"(\d+(?:\.\d+)?)(k?)\s*(?:euros?|eur)\b", "EUR"),
         (r"£\s*(\d+(?:\.\d+)?)(k?)", "GBP"),
         (r"(\d+(?:\.\d+)?)(k?)\s*(?:pounds?|quid|gbp)\b", "GBP"),
-        (r"budget(?:\s+of|\s+is|:)?\s*(?:around|about|~)?\s*(\d+(?:\.\d+)?)(k?)", None),
-        (r"\b(\d{3,6}(?:\.\d+)?)(k?)\s+(?:total\s+)?budget\b", None),
+        (r"\b(\d{3,7}(?:\.\d+)?)(k?)\s+(?:total\s+)?budget\b", None),
+        # "budget 3000", but not "5000 budget, 10 hours" read as a budget of 10
+        (r"budget(?:\s+of|\s+is|:)?\s*(?:around|about|~)?\s*(\d+(?:\.\d+)?)(k?)(?![\d.])(?!\s*(?:hours?|hrs?|h\b|days?|nights?|people|pax|of us))", None),
     ]
+    lakh = re.search(r"(\d+(?:\.\d+)?)\s*(?:lakhs?|lacs?|l\b)", low)
+    if lakh:   # "2 lakh" is ₹2,00,000, the usual way to say a trip budget in India
+        return float(lakh.group(1)) * 100_000, "INR"
     for pattern, currency in patterns:
         m = re.search(pattern, low)
         if m:
             value = float(m.group(1)) * (1000 if m.group(2) else 1)
             return value, currency
     return None, None
+
+
+_COUNT = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+          "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "couple of": 2, "few": 3}
+MAX_DAYS = 14
+
+
+def parse_days(text: str, cap: bool = True) -> int | None:
+    """How many days a longer stay runs: "5 days", "a week", "two weeks", "fortnight", "4 nights". Capped at 14."""
+    limit = MAX_DAYS if cap else 365
+    low = text.lower()
+    num = r"(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|couple of|few)"
+    if re.search(r"\bfortnight\b", low):
+        return MAX_DAYS
+    m = re.search(num + r"[\s-]*weeks?\b", low)
+    if m:
+        n = _COUNT.get(m.group(1)) or int(m.group(1))
+        return max(2, min(limit, 7 * n))
+    m = re.search(num + r"[\s-]*(days?|nights?)\b", low)
+    if m:
+        n = _COUNT.get(m.group(1)) or int(m.group(1))
+        n = n + 1 if m.group(2).startswith("night") else n
+        return max(1, min(limit, n)) if n >= 2 else None
+    return None
 
 
 def parse_city(text: str) -> str | None:
@@ -281,6 +370,8 @@ ROUTER_TASK = """Read the latest user message (with the recent chat for context)
 "other_constraints": short phrases, "search_queries": 0 to 2 web searches for events on that day that fit,
 "web_pages": 0 to 3, how many web pages to read for fresh context: 0 when places and weather are enough (a walk, a cafe), 1 for a general look at what is on, 2 or 3 only when events are the point (gigs, shows, festivals),
 "trip": "city" (stay in the city), "day_trip" (go out and back the same day, 1 to 4 hours away), "weekend" (a night or two away), or null when they have not said,
+"days": how many days the stay runs when it is longer than one day ("5 days in Goa" is 5, "a week" is 7), at most 14, else null,
+"moods": 0 to 3 ids for the kind of day they want, only from MOODS_HERE; [] when nothing fits,
 "ask": up to 3 quick questions, only when the answer would change the plan and the message does not already say it, each {"id": short_key, "text": one short question, "options": 2 to 4 short tap answers}. Good reasons: a full day or weekend with no word on leaving the city (id "trip"), an unclear group or occasion, indoors or out when it matters. Use [] when the plan can go ahead,
 "status": one short line, under 60 characters, telling the user what you will look for next in plain words ("Looking for calm cafes near Indiranagar"); never mention tools, prompts or JSON.
 For edit, give only the fields that change. Use null when the text does not say. Never guess a city or a budget."""
@@ -318,7 +409,7 @@ def strs(value, limit: int = 6, size: int = 80) -> list[str]:
 TRIP_DAY = ["day trip", "road trip", "out of the city", "out of town", "outside the city", "outside bangalore",
             "hill station", "drive out", "getaway", "go out of", "nearby town", "within 100", "within 200",
             "100 km", "200 km", "150 km", "km away", "away from the city"]
-TRIP_WEEKEND = ["weekend away", "weekend getaway", "weekend trip", "whole weekend", "two days", "2 days",
+TRIP_WEEKEND = ["weekend away", "weekend getaway", "weekend trip", "whole weekend",
                 "overnight", "stay the night", "one night", "a night", "staycation"]
 STAY_WORDS = ["stay in", "in the city", "in town", "nearby only", "close by", "near me"]
 
@@ -327,6 +418,9 @@ def parse_trip(text: str) -> str:
     """What the words say about leaving the city: 'weekend', 'day_trip', 'city' or '' when they don't say."""
     low = text.lower()
     if _has(low, TRIP_WEEKEND):
+        return "weekend"
+    # "2 days in Goa" is a stay in Goa; "2 days away from Bangalore" is a weekend away
+    if re.search(r"\b(?:2|two)\s*days?\b", low) and re.search(r"\b(?:away|from|out of|getaway|trip|nearby)\b", low):
         return "weekend"
     if _has(low, TRIP_DAY):
         return "day_trip"
@@ -389,7 +483,8 @@ async def model_route(llm: LLMClient, req: PlanRequest, app: str, window: int, m
         user["plan_on_screen"] = {"stops": req.previous.stop_names,
                                   "prefs": {k: req.previous.prefs.get(k) for k in
                                             ("city", "budget", "currency", "hours", "start_time", "day_label")}}
-    system = PERSONA.format(app=app) + "\n\n" + ROUTER_TASK
+    from app.tools import moods as mood_tool
+    system = PERSONA.format(app=app) + "\n\n" + ROUTER_TASK.replace("MOODS_HERE", mood_tool.for_prompt())
     out = await llm.chat_contract(system, "<user>" + json.dumps(user, ensure_ascii=False) + "</user>", RouterOut,
                                   max_tokens=max_tokens, temperature=0.0, label="route")
     return out.model_dump()
@@ -433,14 +528,34 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if answers.get("budget") and ans_budget is None:
         digits = re.sub(r"[^\d.]", "", answers["budget"])
         ans_budget = float(digits) if digits else None
-    budget = _first(ans_budget, req.budget, mval("budget", (int, float)), rules.budget, b.budget)
+    # what you typed in this message beats the side form, which may still hold an older value
+    text_budget = rules.budget or None
+    bare = None if (ans_budget or text_budget or req.budget or mval("budget", (int, float))) else bare_budget(req.text)
+    budget = _first(ans_budget, text_budget, req.budget, mval("budget", (int, float)), bare, b.budget)
+    notes: list[str] = []
+    if not ans_budget and text_budget and req.budget and abs(text_budget - req.budget) > 0.5:
+        notes.append(f"Your message says {text_budget:g} and the form says {req.budget:g}, so I went with your message.")
+    if bare and budget == bare:
+        notes.append(f"I took {bare:g} as your budget.")
 
     city_currency = KNOWN_CITIES.get(city, {}).get("currency")
     currency = _first(ans_cur, rules.currency, mval("currency", str), b.currency if b.city == city else None,
                       city_currency) or "INR"
 
+    # a time range or an end time sets the hours (and the start); an answer beats the form, the form beats the text
+    window = end_at = None
+    for src in (answers.get("hours", ""), answers.get("start_time", ""), req.available_time or "", req.text):
+        if src and (window := parse_window(src)):
+            break
+        if src and (end_at := parse_until(src)):
+            break
+    span_hours = None
+    if window:
+        span_hours = (_hm(window[1]) - _hm(window[0])) / 60
     ans_hours = parse_hours(answers.get("hours", "")) if answers.get("hours") else None
-    hours = _first(ans_hours, parse_hours(req.available_time or ""), mval("hours", (int, float)), rules.hours, b.hours)
+    text_hours = parse_hours(req.text)
+    hours = _first(span_hours, ans_hours, text_hours, parse_hours(req.available_time or ""),
+                   mval("hours", (int, float)), rules.hours, b.hours)
 
     new_interests = [i.lower() for i in req.interests] + [i.lower() for i in strs(m.get("interests"), 8, 30)] + rules.interests
     interests = list(dict.fromkeys(new_interests or b.interests))
@@ -478,7 +593,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         start_time=_first(answers.get("start_time") if _valid_hhmm(answers.get("start_time")) else None,
                           req.start_time if _valid_hhmm(req.start_time) else None,
                           m.get("start_time") if _valid_hhmm(m.get("start_time")) else None,
-                          rules.start_time, b.start_time) or "",
+                          window[0] if window else None, rules.start_time, b.start_time) or "",
         date=plan_day.isoformat(),
         day_label=day_label(plan_day, today),
         occasion=occasion[:60],
@@ -505,6 +620,20 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         prefs.vegetarian = True
     del day_text
 
+    from app.tools import moods as mood_tool
+    days = parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None)
+    asked_days = parse_days(req.text, cap=False) or 0
+    if asked_days > MAX_DAYS:
+        notes.append(f"I plan up to {MAX_DAYS} days at a time, so this covers the first {MAX_DAYS}.")
+    prefs.days = max(1, min(MAX_DAYS, days or (b.days if base else 1)))
+    if prefs.days >= 3 or (prefs.days == 2 and prefs.trip != "weekend"):
+        prefs.trip = "city"      # a longer stay is planned day by day where you are going
+    picked_moods = mood_tool.known(list(req.moods) + strs(m.get("moods"), 3, 30)
+                                   + mood_tool.from_answer(answers.get("mood", "")))
+    if picked_moods or base is None:
+        prefs.moods = picked_moods or (list(b.moods) if base else [])
+    mood_tool.apply(prefs, prefs.moods)
+
     questions: list[Question] = []
     if not prefs.city:
         questions.append(Question(id="city", text="Which city are you in?",
@@ -513,8 +642,9 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         cur = "₹" if prefs.currency == "INR" else ""
         questions.append(Question(id="budget", text="Roughly how much do you want to spend?",
                                   options=[f"{cur}500", f"{cur}1000", f"{cur}2000", f"{cur}5000"]))
-        questions.append(Question(id="hours", text="How much time do you have?",
-                                  options=["2 hours", "4 hours", "6 hours", "Full day"]))
+        if prefs.days == 1 and prefs.trip not in ("weekend", "day_trip"):
+            questions.append(Question(id="hours", text="How much time do you have?",
+                                      options=["2 hours", "4 hours", "6 hours", "Full day"]))
     if questions:
         return prefs, questions[:2]
     if base is None and not answers:
@@ -524,19 +654,42 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
 
     if base is not None:
         prefs.assumptions = list(b.assumptions)
+    prefs.assumptions += notes
     if assumed_day and base is None:
         prefs.assumptions.append(f"No day given, so I planned for {prefs.day_label}.")
+    long_stay = prefs.days >= 2 and prefs.trip == "city"
     if not prefs.budget:
-        prefs.budget = DEFAULT_BUDGET.get(prefs.currency, 2000.0)
-        prefs.assumptions.append(f"No budget given, so I planned for about {fmt_money(prefs.budget, prefs.currency)}.")
+        prefs.budget = DEFAULT_BUDGET.get(prefs.currency, 2000.0) * (prefs.days if long_stay else 1)
+        prefs.assumptions.append(f"No budget given, so I planned for about {fmt_money(prefs.budget, prefs.currency)}"
+                                 + (f" across {prefs.days} days." if long_stay else "."))
+    if long_stay:
+        prefs.assumptions.append("The budget covers what you do and eat each day; stays and getting there aren't included.")
     away = prefs.trip in ("day_trip", "weekend")
+    if long_stay and prefs.hours and prefs.hours > 12:
+        prefs.hours = prefs.hours / prefs.days     # "40 hours over 5 days" is per day
     if not prefs.hours:
-        prefs.hours = 10.0 if away else DEFAULT_HOURS
+        prefs.hours = 10.0 if away else 8.0 if long_stay else DEFAULT_HOURS
         prefs.assumptions.append("No time given, so I planned a full day out." if away else
+                                 "No time given, so each day runs about 8 hours." if long_stay else
                                  "No time given, so I planned about 4 hours.")
     prefs.hours = max(1.0, min(prefs.hours, 13.0 if away else 12.0))
+    if end_at and not window:
+        if prefs.start_time:
+            gap = (_hm(end_at) - _hm(prefs.start_time)) / 60
+            if gap >= 1:
+                prefs.hours = min(prefs.hours, gap)
+        else:
+            begin = max(6 * 60, _hm(end_at) - int(prefs.hours * 60))
+            prefs.start_time = f"{begin // 60:02d}:{begin % 60:02d}"
+            prefs.hours = min(prefs.hours, (_hm(end_at) - begin) / 60)
+            prefs.assumptions.append(f"You're free until {end_at}, so the plan starts at {prefs.start_time}.")
+    prefs.start_given = bool(prefs.start_time)
     if not prefs.start_time:
-        prefs.start_time = "07:30" if away else "16:00" if prefs.hours <= 5 else "11:00"
+        from app.tools import moods as mood_tool
+        late = (not away and not long_stay and prefs.hours <= 6
+                and (mood_tool.wants(prefs.moods, "night") or mood_tool.wants(prefs.moods, "evening")))
+        prefs.start_time = ("07:30" if away else "10:00" if long_stay else "18:00" if late
+                            else "16:00" if prefs.hours <= 5 else "11:00")
         prefs.assumptions.append(f"No start time given, so the plan starts at {prefs.start_time}.")
     if prefs.indoor_only and "walks" in prefs.interests:
         prefs.interests.remove("walks")  # an indoor day can't be asked to cover a walk
@@ -559,23 +712,52 @@ def wants_trip_question(req: PlanRequest, prefs: Preferences) -> bool:
                                           "both days", "entire weekend", "full weekend"])
 
 
+_QUESTION_KINDS = [
+    ("budget", ("budget", "spend", "cost", "price", "money", "afford")),
+    ("hours", ("hour", "time", "duration", "long", "length")),
+    ("people", ("people", "group", "size", "who", "count")),
+    ("day", ("day", "date", "when")),
+    ("trip", ("trip", "daytrip", "travel", "away", "distance", "getaway", "leave")),
+    ("city", ("city", "where", "location", "place")),
+]
+
+
+def canonical_question_id(raw: str) -> str:
+    """The model names its questions freely ("spend_range", "how_long"). Answers to the ones we read as numbers
+    must land on the keys merge() reads, or a picked ₹5000 would be ignored while the form says ₹2000."""
+    qid = re.sub(r"[^a-z_]", "", raw.lower())[:20]
+    tokens = [tok for tok in qid.split("_") if tok]
+    for key, words in _QUESTION_KINDS:
+        # whole words, or a longer word's own start ("hours" from "hour"), so "whole_day" is not "who"
+        if any(tok == w or (len(w) >= 4 and tok.startswith(w)) for tok in tokens for w in words):
+            return key
+    return qid
+
+
 def quick_questions(req: PlanRequest, prefs: Preferences, m: dict) -> list[Question]:
     """The model's questions when it has any (at most 3, each with tap answers and a way out), plus the one
     the rules always ask when it matters: whether a long day could mean leaving the city."""
     out: list[Question] = []
     # The model may ask only when the message is thin: it gives at most one of budget and time. Either reader
     # counts, so a bare "2500" the rules miss but the model reads still counts as a budget.
-    given = (bool(parse_budget(req.text)[0] or req.budget or m.get("budget"))
-             + bool(parse_hours(req.text) or req.available_time or m.get("hours")))
+    has_budget = bool(parse_budget(req.text)[0] or req.budget or m.get("budget") or prefs.budget)
+    has_hours = bool(parse_hours(req.text) or req.available_time or m.get("hours") or prefs.hours)
+    given = int(has_budget) + int(has_hours)
     raw = m.get("ask") if isinstance(m.get("ask"), list) and given <= 1 else []
+    seen: set[str] = set()
     for q in raw[:3]:
         if not isinstance(q, dict):
             continue
-        qid = re.sub(r"[^a-z_]", "", str(q.get("id", "")).lower())[:20] or f"q{len(out) + 1}"
+        qid = canonical_question_id(str(q.get("id", ""))) or f"q{len(out) + 1}"
         text = str(q.get("text", "")).strip()[:120]
         options = strs(q.get("options"), 4, 40)
-        if not text or len(options) < 2 or qid in {"city", "budget", "hours"}:
+        if not text or len(options) < 2 or qid == "city" or qid in seen:
             continue
+        # one budget and one time only, and only when the message hasn't already given them, so an answer
+        # can never fight a number the person already typed
+        if (qid == "budget" and has_budget) or (qid == "hours" and has_hours) or qid in (req.answers or {}):
+            continue
+        seen.add(qid)
         if qid == "trip" and (prefs.trip or not wants_trip_question(req, prefs)):
             continue
         out.append(Question(id=qid, text=text, options=options + ["You decide"]))
@@ -586,12 +768,26 @@ def quick_questions(req: PlanRequest, prefs: Preferences, m: dict) -> list[Quest
     return out[:3]
 
 
+def _hm(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
 def _valid_hhmm(value) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value))
 
 
 def fmt_money(value: float, currency: str) -> str:
     symbol = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}.get(currency, "")
+    if currency == "INR":   # Indian grouping, as the page shows it: ₹1,50,000
+        whole = f"{round(value):d}"
+        head, tail = whole[:-3], whole[-3:]
+        groups = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        number = ",".join(([head] if head else []) + groups + [tail]) if head or groups else tail
+        return f"{symbol}{number}"
     return f"{symbol}{value:,.0f}" if symbol else f"{value:,.0f} {currency}"
 
 

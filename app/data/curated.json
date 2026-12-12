@@ -1,25 +1,313 @@
 {
-  "_about": "Fallback only, used when OpenStreetMap is unreachable. Well-known places, approximate positions and typical per-person costs. Hours change, so the plan tells the user to check before going.",
-  "Bangalore": [
-    {"id": "cur-cubbon", "name": "Cubbon Park", "category": "park", "lat": 12.9763, "lon": 77.5929, "area": "Central", "cost": 0, "minutes": 60, "indoor": false, "tags": ["walks", "shade"]},
-    {"id": "cur-lalbagh", "name": "Lalbagh Botanical Garden", "category": "garden", "lat": 12.9507, "lon": 77.5848, "area": "Lalbagh", "cost": 30, "minutes": 75, "indoor": false, "tags": ["walks"]},
-    {"id": "cur-sankey", "name": "Sankey Tank", "category": "lake", "lat": 13.0094, "lon": 77.5741, "area": "Malleshwaram", "cost": 0, "minutes": 45, "indoor": false, "tags": ["walks", "quiet"]},
-    {"id": "cur-bugle", "name": "Bugle Rock Park", "category": "park", "lat": 12.9425, "lon": 77.5694, "area": "Basavanagudi", "cost": 0, "minutes": 40, "indoor": false, "tags": ["walks", "quiet"]},
-    {"id": "cur-ulsoor", "name": "Ulsoor Lake", "category": "lake", "lat": 12.9821, "lon": 77.6199, "area": "Halasuru", "cost": 0, "minutes": 45, "indoor": false, "tags": ["walks"]},
-    {"id": "cur-ngma", "name": "National Gallery of Modern Art", "category": "museum", "lat": 12.9886, "lon": 77.5884, "area": "Palace Road", "cost": 20, "minutes": 75, "tags": ["art", "quiet"], "note": "Closed on Mondays."},
-    {"id": "cur-map", "name": "Museum of Art & Photography (MAP)", "category": "museum", "lat": 12.9722, "lon": 77.5962, "area": "Kasturba Road", "cost": 200, "minutes": 90, "tags": ["art"]},
-    {"id": "cur-chitrakala", "name": "Karnataka Chitrakala Parishath", "category": "gallery", "lat": 12.9900, "lon": 77.5810, "area": "Kumara Krupa Road", "cost": 50, "minutes": 60, "tags": ["art", "quiet"]},
-    {"id": "cur-ime", "name": "Indian Music Experience Museum", "category": "museum", "lat": 12.9036, "lon": 77.5856, "area": "JP Nagar", "cost": 250, "minutes": 90, "tags": ["music", "quiet"]},
-    {"id": "cur-bic", "name": "Bangalore International Centre", "category": "arts_centre", "lat": 12.9611, "lon": 77.6387, "area": "Domlur", "cost": 300, "minutes": 100, "tags": ["music", "talks"], "note": "Hosts concerts and talks; check its calendar for Saturday."},
-    {"id": "cur-ranga", "name": "Ranga Shankara", "category": "theatre", "lat": 12.9105, "lon": 77.5857, "area": "JP Nagar", "cost": 400, "minutes": 120, "tags": ["theatre"], "note": "Check the day's show before going."},
-    {"id": "cur-windmills", "name": "Windmills Craftworks", "category": "live_music_bar", "lat": 12.9817, "lon": 77.7240, "area": "Whitefield", "cost": 1500, "minutes": 120, "veg": true, "tags": ["music", "jazz"]},
-    {"id": "cur-blossom", "name": "Blossom Book House", "category": "bookshop", "lat": 12.9752, "lon": 77.6046, "area": "Church Street", "cost": 0, "minutes": 45, "tags": ["books"]},
-    {"id": "cur-mtr", "name": "Mavalli Tiffin Rooms (MTR)", "category": "veg_restaurant", "lat": 12.9551, "lon": 77.5855, "area": "Lalbagh Road", "cost": 250, "minutes": 60, "veg": true, "crowded": true, "tags": ["south indian"], "note": "Long weekend queues."},
-    {"id": "cur-vb", "name": "Vidyarthi Bhavan", "category": "veg_restaurant", "lat": 12.9451, "lon": 77.5713, "area": "Basavanagudi", "cost": 150, "minutes": 45, "veg": true, "crowded": true, "tags": ["dosa"], "note": "Very busy on weekends."},
-    {"id": "cur-brahmins", "name": "Brahmin's Coffee Bar", "category": "veg_restaurant", "lat": 12.9475, "lon": 77.5687, "area": "Shankarapuram", "cost": 100, "minutes": 30, "veg": true, "tags": ["idli", "coffee"], "note": "Small and quick; check afternoon hours."},
-    {"id": "cur-veena", "name": "Veena Stores", "category": "veg_restaurant", "lat": 13.0016, "lon": 77.5706, "area": "Malleshwaram", "cost": 120, "minutes": 30, "veg": true, "tags": ["idli"]},
-    {"id": "cur-hallimane", "name": "Halli Mane", "category": "veg_restaurant", "lat": 13.0030, "lon": 77.5690, "area": "Malleshwaram", "cost": 250, "minutes": 50, "veg": true, "tags": ["karnataka"]},
-    {"id": "cur-dyu", "name": "Dyu Art Cafe", "category": "cafe", "lat": 12.9349, "lon": 77.6205, "area": "Koramangala", "cost": 400, "minutes": 60, "veg": true, "tags": ["quiet", "art"]},
-    {"id": "cur-rameshwaram", "name": "The Rameshwaram Cafe", "category": "veg_restaurant", "lat": 12.9784, "lon": 77.6408, "area": "Indiranagar", "cost": 200, "minutes": 40, "veg": true, "crowded": true, "note": "Usually packed."}
-  ]
+ "_about": "Fallback only, used when OpenStreetMap is unreachable. Well-known places, approximate positions and typical per-person costs. Hours change, so the plan tells the user to check before going.",
+ "Bangalore": [
+  {
+   "id": "cur-cubbon",
+   "name": "Cubbon Park",
+   "category": "park",
+   "lat": 12.9763,
+   "lon": 77.5929,
+   "area": "Central",
+   "cost": 0,
+   "minutes": 60,
+   "indoor": false,
+   "tags": [
+    "walks",
+    "shade"
+   ],
+   "best_time": "morning",
+   "speciality": "Bangalore's green lung; quietest on early mornings."
+  },
+  {
+   "id": "cur-lalbagh",
+   "name": "Lalbagh Botanical Garden",
+   "category": "garden",
+   "lat": 12.9507,
+   "lon": 77.5848,
+   "area": "Lalbagh",
+   "cost": 30,
+   "minutes": 75,
+   "indoor": false,
+   "tags": [
+    "walks"
+   ],
+   "best_time": "morning",
+   "speciality": "The glasshouse and old trees; best before the day warms up."
+  },
+  {
+   "id": "cur-sankey",
+   "name": "Sankey Tank",
+   "category": "lake",
+   "lat": 13.0094,
+   "lon": 77.5741,
+   "area": "Malleshwaram",
+   "cost": 0,
+   "minutes": 45,
+   "indoor": false,
+   "tags": [
+    "walks",
+    "quiet"
+   ],
+   "best_time": "sunset",
+   "speciality": "A lakeside walk that is lovely near sunset."
+  },
+  {
+   "id": "cur-bugle",
+   "name": "Bugle Rock Park",
+   "category": "park",
+   "lat": 12.9425,
+   "lon": 77.5694,
+   "area": "Basavanagudi",
+   "cost": 0,
+   "minutes": 40,
+   "indoor": false,
+   "tags": [
+    "walks",
+    "quiet"
+   ],
+   "best_time": "sunset",
+   "speciality": "An old rock outcrop with an easy climb."
+  },
+  {
+   "id": "cur-ulsoor",
+   "name": "Ulsoor Lake",
+   "category": "lake",
+   "lat": 12.9821,
+   "lon": 77.6199,
+   "area": "Halasuru",
+   "cost": 0,
+   "minutes": 45,
+   "indoor": false,
+   "tags": [
+    "walks"
+   ],
+   "best_time": "sunset",
+   "speciality": "A calm lake walk as the light fades."
+  },
+  {
+   "id": "cur-ngma",
+   "name": "National Gallery of Modern Art",
+   "category": "museum",
+   "lat": 12.9886,
+   "lon": 77.5884,
+   "area": "Palace Road",
+   "cost": 20,
+   "minutes": 75,
+   "tags": [
+    "art",
+    "quiet"
+   ],
+   "note": "Closed on Mondays."
+  },
+  {
+   "id": "cur-map",
+   "name": "Museum of Art & Photography (MAP)",
+   "category": "museum",
+   "lat": 12.9722,
+   "lon": 77.5962,
+   "area": "Kasturba Road",
+   "cost": 200,
+   "minutes": 90,
+   "tags": [
+    "art"
+   ],
+   "speciality": "Modern and historic Indian art, with a good cafe."
+  },
+  {
+   "id": "cur-chitrakala",
+   "name": "Karnataka Chitrakala Parishath",
+   "category": "gallery",
+   "lat": 12.99,
+   "lon": 77.581,
+   "area": "Kumara Krupa Road",
+   "cost": 50,
+   "minutes": 60,
+   "tags": [
+    "art",
+    "quiet"
+   ]
+  },
+  {
+   "id": "cur-ime",
+   "name": "Indian Music Experience Museum",
+   "category": "museum",
+   "lat": 12.9036,
+   "lon": 77.5856,
+   "area": "JP Nagar",
+   "cost": 250,
+   "minutes": 90,
+   "tags": [
+    "music",
+    "quiet"
+   ],
+   "speciality": "An interactive museum of Indian music, with instruments to try."
+  },
+  {
+   "id": "cur-bic",
+   "name": "Bangalore International Centre",
+   "category": "arts_centre",
+   "lat": 12.9611,
+   "lon": 77.6387,
+   "area": "Domlur",
+   "cost": 300,
+   "minutes": 100,
+   "tags": [
+    "music",
+    "talks"
+   ],
+   "note": "Hosts concerts and talks; check its calendar for Saturday."
+  },
+  {
+   "id": "cur-ranga",
+   "name": "Ranga Shankara",
+   "category": "theatre",
+   "lat": 12.9105,
+   "lon": 77.5857,
+   "area": "JP Nagar",
+   "cost": 400,
+   "minutes": 120,
+   "tags": [
+    "theatre"
+   ],
+   "note": "Check the day's show before going.",
+   "best_time": "evening",
+   "speciality": "A much-loved theatre with plays most evenings."
+  },
+  {
+   "id": "cur-windmills",
+   "name": "Windmills Craftworks",
+   "category": "live_music_bar",
+   "lat": 12.9817,
+   "lon": 77.724,
+   "area": "Whitefield",
+   "cost": 1500,
+   "minutes": 120,
+   "veg": true,
+   "tags": [
+    "music",
+    "jazz"
+   ]
+  },
+  {
+   "id": "cur-blossom",
+   "name": "Blossom Book House",
+   "category": "bookshop",
+   "lat": 12.9752,
+   "lon": 77.6046,
+   "area": "Church Street",
+   "cost": 0,
+   "minutes": 45,
+   "tags": [
+    "books"
+   ]
+  },
+  {
+   "id": "cur-mtr",
+   "name": "Mavalli Tiffin Rooms (MTR)",
+   "category": "veg_restaurant",
+   "lat": 12.9551,
+   "lon": 77.5855,
+   "area": "Lalbagh Road",
+   "cost": 250,
+   "minutes": 60,
+   "veg": true,
+   "crowded": true,
+   "tags": [
+    "south indian"
+   ],
+   "note": "Long weekend queues.",
+   "best_time": "morning",
+   "speciality": "Known for its breakfasts, served since 1924."
+  },
+  {
+   "id": "cur-vb",
+   "name": "Vidyarthi Bhavan",
+   "category": "veg_restaurant",
+   "lat": 12.9451,
+   "lon": 77.5713,
+   "area": "Basavanagudi",
+   "cost": 150,
+   "minutes": 45,
+   "veg": true,
+   "crowded": true,
+   "tags": [
+    "dosa"
+   ],
+   "note": "Very busy on weekends.",
+   "best_time": "morning",
+   "speciality": "Famous for its crisp butter masala dosa."
+  },
+  {
+   "id": "cur-brahmins",
+   "name": "Brahmin's Coffee Bar",
+   "category": "veg_restaurant",
+   "lat": 12.9475,
+   "lon": 77.5687,
+   "area": "Shankarapuram",
+   "cost": 100,
+   "minutes": 30,
+   "veg": true,
+   "tags": [
+    "idli",
+    "coffee"
+   ],
+   "note": "Small and quick; check afternoon hours."
+  },
+  {
+   "id": "cur-veena",
+   "name": "Veena Stores",
+   "category": "veg_restaurant",
+   "lat": 13.0016,
+   "lon": 77.5706,
+   "area": "Malleshwaram",
+   "cost": 120,
+   "minutes": 30,
+   "veg": true,
+   "tags": [
+    "idli"
+   ]
+  },
+  {
+   "id": "cur-hallimane",
+   "name": "Halli Mane",
+   "category": "veg_restaurant",
+   "lat": 13.003,
+   "lon": 77.569,
+   "area": "Malleshwaram",
+   "cost": 250,
+   "minutes": 50,
+   "veg": true,
+   "tags": [
+    "karnataka"
+   ]
+  },
+  {
+   "id": "cur-dyu",
+   "name": "Dyu Art Cafe",
+   "category": "cafe",
+   "lat": 12.9349,
+   "lon": 77.6205,
+   "area": "Koramangala",
+   "cost": 400,
+   "minutes": 60,
+   "veg": true,
+   "tags": [
+    "quiet",
+    "art"
+   ]
+  },
+  {
+   "id": "cur-rameshwaram",
+   "name": "The Rameshwaram Cafe",
+   "category": "veg_restaurant",
+   "lat": 12.9784,
+   "lon": 77.6408,
+   "area": "Indiranagar",
+   "cost": 200,
+   "minutes": 40,
+   "veg": true,
+   "crowded": true,
+   "note": "Usually packed."
+  }
+ ]
 }

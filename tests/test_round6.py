@@ -132,4 +132,4 @@ def test_long_prose_is_trimmed_not_retried(settings, world):
     fake = FakeLLM(parse={"energy": "low"}, replies=[long])
     events = run(BRIEF, settings, world, fake)
     assert final_plan(events)["plan"]["composed_by"] == "model"
-    assert events[-1]["stats"]["llm_calls"] == 2
+    assert events[-1]["stats"]["llm_calls"] == 3

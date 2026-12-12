@@ -22,16 +22,28 @@ Live: https://saturday-planner-pi.vercel.app
 
 ## How it works
 
+A small orchestrator in code runs five agents in order. Each one has a Pydantic contract for what goes in and
+what comes out, and its prompt is a fixed file in `app/agents/prompts/` (or `app/tools/preferences.py` for the
+extractor), so the model provider can cache it. The trace on the page uses the tool names from the brief.
+
 ```
-message ──> router (1 model call) ──> preferences ──> weather ┐
-            scope, safety, intent,      merged with     places  ├─> compose (1 model call) ──> code checks ──> plan
-            fields, search queries      rules + form    events  ┘         ▲                        │
-                                                                          └──── revise with issues ┘
-                                                              fallback: rule planner (no model)
+request ──> parseUserPreferences ──> context builder ──────────> planner agent (ReAct) ──> validatePlan ──> writer agent
+            extractor model,          getWeather,                 calls getActivityOptions,   checks in       generateFinalPlan,
+            normalised fields,        getActivityOptions,         getFoodOptions,             code; problems  streamed onto
+            safety and scope          getEventOptions, sun, moods estimateCost, validatePlan  go back to it   the page
+                                                                  fallback at any step: the rule-based planner (no model)
 ```
 
+1. **parseUserPreferences** reads the message, chat history and form with one model call and rules as a floor. It fills every key the planner needs (city, budget, time window, mood, interests, constraints, people, day) and decides safety, scope and intent. Rules win over the model on anything typed, so the model can't invent a city or a budget.
+2. **The context builder** fetches the weather, places and event leads in parallel, works out sunrise and sunset, and packs them into one context with the user's needs.
+3. **The planner agent** works in a ReAct loop of tagged text, so it runs on models without native tool calling. Each turn it either calls a tool (`getActivityOptions`, `getFoodOptions`, `estimateCost`, `validatePlan`) and reads the result, or hands back a final plan. It has a step cap, a deadline, a stop on repeated calls and one retry on an empty reply.
+4. **validatePlan** runs in code on every final plan: budget, time, diet, crowds, rain, opening hours, children and step-free needs. Any problem goes back to the planner to fix. If it can't, the rule-based planner builds a plan that respects every limit.
+5. **The writer agent** (`generateFinalPlan`) explains the checked plan: a summary, why each stop fits you, the trade-offs and a plan B. Its words stream onto the page as they are written. It only writes words; every price and time comes from the app.
+
+The full graph of nodes and branches, with the test for each, is in [`docs/pipeline-graph.md`](docs/pipeline-graph.md).
+
 - FastAPI on Vercel, one streaming endpoint (`POST /api/plan`) that sends newline-delimited JSON events, so the page shows each step as it happens.
-- Any OpenAI-compatible model, set by environment variables. Two calls a plan (three for a trip), JSON mode and low reasoning effort, each answer validated against a contract in `app/contracts.py`.
+- Any OpenAI-compatible model, set by environment variables. Usually three calls a plan (extractor, planner, writer), a few more when the planner uses tools or fixes a problem, each answer validated against a contract in `app/contracts.py`.
 - Two instant endpoints, `POST /api/reschedule` (swap) and `POST /api/recheck` (check again), reuse the same timing and checking code with no model call.
 - While it works, the page shows one animated line with what it is doing now, and the line goes away when the answer arrives.
 - No framework on the front end: one HTML file, one script, one stylesheet.
@@ -52,10 +64,11 @@ Open http://localhost:8000. Without a model key it still plans, using the rule-b
 ## Tests and evals
 
 ```bash
-pytest                                   # unit and flow tests; every outside service is faked
+pytest                                   # unit, flow and pipeline-graph tests; every outside service is faked
 python benchmarks/run_evals.py           # guardrail routing and plan checks, offline
 python benchmarks/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
-python benchmarks/regression.py          # 32-question regression set, offline
+python benchmarks/regression.py          # 35-question regression set, offline
+node --test tests/frontend/*.test.mjs    # page logic, wiring and quick-question tests
 python benchmarks/regression.py --url https://saturday-planner-pi.vercel.app --json report.json   # live, paced under the rate limit
 ```
 
@@ -63,7 +76,7 @@ The regression set ([`benchmarks/regression_cases.json`](benchmarks/regression_c
 
 ## Configuration
 
-Everything is set by environment variables, listed with defaults in [`.env.example`](.env.example): the model, token limits, how many times the model may revise, search domains and limits, timeouts, the place search radius and the rate limits. Set `KV_REST_API_URL` and `KV_REST_API_TOKEN` (an Upstash Redis store) to share rate-limit counts across serverless instances.
+Everything is set by environment variables, listed with defaults in [`.env.example`](.env.example): the model, token limits, how many times the model may revise, search domains and limits, timeouts, the place search radius, the rate limits, and the agent limits (`PLANNER_MAX_STEPS`, `PLANNER_MAX_TOOLS`, `PLANNER_SECONDS`, `WRITER_SECONDS`, `WRITER_MAX_TOKENS`, `TOTAL_SECONDS`). Set `KV_REST_API_URL` and `KV_REST_API_TOKEN` (an Upstash Redis store) to share rate-limit counts across serverless instances.
 
 ## How I used AI tools
 

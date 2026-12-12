@@ -105,6 +105,14 @@ def score(case, events):
     if "not_named" in exp:
         names = {s["title"].lower() for o in (plan_ev.get("options") or [plan]) for s in o["stops"]}
         checks["avoided"] = not any(n.lower() in names for n in exp["not_named"])
+    if exp.get("sunrise_first"):
+        checks["sunrise_first"] = "sunrise" in (stops[0].get("timing_note", "") + stops[0].get("speciality", "")).lower()
+    if "stay_days" in exp:
+        checks["stay_days"] = len(plan.get("extra_days", [])) + 1 == exp["stay_days"]
+        seen = [s["title"] for d in [plan] + plan.get("extra_days", []) for s in d["stops"]]
+        checks["no_repeat_places"] = len(seen) == len(set(seen))
+    if "mood" in exp:
+        checks["mood"] = exp["mood"] in prefs.get("moods", [])
     if "days" in exp:
         checks["days_compared" if exp["days"] else "date_kept"] = (first("days") is not None) == exp["days"]
     return checks, route
@@ -145,6 +153,8 @@ def main():
         body = {"text": case["text"]}
         if case.get("previous"):
             body["previous"] = case["previous"]
+        if case.get("moods"):
+            body["moods"] = case["moods"]
         if case.get("answers"):
             body["answers"] = case["answers"]
         if case.get("avoid"):

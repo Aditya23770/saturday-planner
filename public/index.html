@@ -27,6 +27,7 @@
   </main>
 
   <form class="composer" id="form" novalidate>
+    <div class="moods" id="moods" role="group" aria-label="What kind of day? Pick up to 3" hidden></div>
     <div class="composer-row">
       <label class="sr-only" for="text">Describe your day</label>
       <textarea id="text" rows="2" maxlength="800" enterkeyhint="send"
@@ -54,6 +55,8 @@
     <p class="form-note" id="formNote" role="status" hidden></p>
   </form>
 </div>
+<script src="/logic.js" defer></script>
+  <script src="/clarify.js" defer></script>
 <script src="/app.js" defer></script>
 </body>
 </html>

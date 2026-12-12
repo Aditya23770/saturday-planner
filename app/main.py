@@ -124,6 +124,13 @@ async def _over_limit(request: Request) -> JSONResponse | None:
     return None
 
 
+@app.get("/api/moods")
+async def moods_list() -> dict:
+    """The moods the page offers as chips, from the same validated list the planner reads."""
+    from app.tools import moods
+    return {"moods": moods.public()}
+
+
 @app.post("/api/reschedule")
 async def reschedule(req: RescheduleRequest, request: Request):
     """Swap: re-time the stops as given, with travel, costs and checks. No model call."""

@@ -22,7 +22,10 @@
      "kind": "activity",
      "minutes": 90,
      "cost": 50,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunrise",
+     "speciality": "Known for sunrise above the clouds, most often on winter mornings.",
+     "opens": "06:00"
     },
     {
      "name": "Bhoga Nandeeshwara Temple",
@@ -48,7 +51,8 @@
      "cost": 250,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Sunrise above the clouds, an hour and a half from Bangalore."
   },
   {
    "id": "mysuru",
@@ -72,7 +76,8 @@
      "kind": "activity",
      "minutes": 120,
      "cost": 120,
-     "indoor": true
+     "indoor": true,
+     "speciality": "Lit up with thousands of bulbs on Sunday and holiday evenings."
     },
     {
      "name": "Devaraja Market",
@@ -88,7 +93,9 @@
      "kind": "activity",
      "minutes": 75,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunset",
+     "speciality": "Views over all of Mysuru, best as the sun goes down."
     },
     {
      "name": "Mylari Hotel for dosa",
@@ -106,7 +113,8 @@
      "cost": 120,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Palaces, markets and the lit-up palace on Sunday evenings."
   },
   {
    "id": "srirangapatna",
@@ -137,7 +145,9 @@
      "kind": "activity",
      "minutes": 90,
      "cost": 100,
-     "indoor": false
+     "indoor": false,
+     "best_time": "morning",
+     "speciality": "Birds are most active early in the day; boats go close to the nesting islands."
     },
     {
      "name": "Ranganathaswamy Temple",
@@ -179,7 +189,8 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 30,
-     "indoor": false
+     "indoor": false,
+     "speciality": "Fullest in the months after the monsoon."
     },
     {
      "name": "Raja's Seat",
@@ -187,7 +198,9 @@
      "kind": "activity",
      "minutes": 45,
      "cost": 10,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunset",
+     "speciality": "Known for sunset over layers of Coorg hills."
     },
     {
      "name": "Coffee estate walk",
@@ -213,7 +226,8 @@
      "cost": 0,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Coffee estates and misty hills."
   },
   {
    "id": "ooty",
@@ -245,7 +259,8 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 200,
-     "indoor": false
+     "indoor": false,
+     "speciality": "Pedal and row boats on the lake in the middle of town."
     },
     {
      "name": "Doddabetta Peak",
@@ -253,7 +268,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 10,
-     "indoor": false
+     "indoor": false,
+     "best_time": "morning",
+     "speciality": "The highest point in the Nilgiris; views are clearest before the mist rolls in."
     },
     {
      "name": "Nilgiri tea factory",
@@ -271,7 +288,8 @@
      "cost": 300,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "The Nilgiri tea hills and the toy-train town."
   },
   {
    "id": "chikmagalur",
@@ -295,7 +313,9 @@
      "kind": "activity",
      "minutes": 150,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunrise",
+     "speciality": "Karnataka's highest peak, known for sunrise over the Western Ghats."
     },
     {
      "name": "Hirekolale Lake",
@@ -321,7 +341,8 @@
      "cost": 350,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Coffee country and Karnataka's highest peak."
   },
   {
    "id": "kabini",
@@ -344,7 +365,9 @@
      "kind": "activity",
      "minutes": 180,
      "cost": 1500,
-     "indoor": false
+     "indoor": false,
+     "best_time": "morning",
+     "speciality": "Forest Department safaris run early morning and late afternoon, when animals are out."
     },
     {
      "name": "Kabini backwater walk",
@@ -362,7 +385,8 @@
      "cost": 600,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Wildlife safaris by the Kabini backwaters."
   },
   {
    "id": "pondicherry",
@@ -395,7 +419,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunrise",
+     "speciality": "The beach faces east, so the sun rises straight out of the Bay of Bengal."
     },
     {
      "name": "Auroville visitor centre",
@@ -413,7 +439,8 @@
      "cost": 600,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "French quarter streets and an east-facing sea."
   },
   {
    "id": "hampi",
@@ -444,7 +471,8 @@
      "kind": "activity",
      "minutes": 120,
      "cost": 40,
-     "indoor": false
+     "indoor": false,
+     "speciality": "Home to the stone chariot and the musical pillars."
     },
     {
      "name": "Hemakuta Hill sunset",
@@ -452,7 +480,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunset",
+     "speciality": "Known for sunset over the temple ruins and boulders."
     },
     {
      "name": "Mango Tree style lunch",
@@ -462,7 +492,8 @@
      "cost": 350,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Boulder-strewn ruins of the Vijayanagara empire."
   }
  ],
  "Mumbai": [
@@ -488,7 +519,9 @@
      "kind": "activity",
      "minutes": 45,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "morning",
+     "speciality": "A sheer drop into the valley; clearest on an early, cloud-free morning."
     },
     {
      "name": "Bhushi Dam",
@@ -514,7 +547,8 @@
      "cost": 150,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Monsoon waterfalls and ghat views."
   },
   {
    "id": "alibaug",
@@ -537,7 +571,9 @@
      "kind": "activity",
      "minutes": 90,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunset",
+     "speciality": "On the west coast, so sunsets over the Arabian Sea."
     },
     {
      "name": "Kolaba Fort (low tide)",
@@ -578,7 +614,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunrise",
+     "speciality": "Known for sunrise views across the Sahyadri ranges."
     },
     {
      "name": "Charlotte Lake",
@@ -594,7 +632,8 @@
      "kind": "activity",
      "minutes": 45,
      "cost": 100,
-     "indoor": false
+     "indoor": false,
+     "speciality": "The narrow-gauge toy train up to Matheran, a car-free hill town."
     },
     {
      "name": "Market lunch in Matheran",
@@ -604,7 +643,8 @@
      "cost": 350,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "A car-free hill station reached by toy train."
   },
   {
    "id": "igatpuri",
@@ -679,7 +719,9 @@
      "kind": "activity",
      "minutes": 30,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunset",
+     "speciality": "Views back over Pune from the fort walls."
     },
     {
      "name": "Pithla bhakri at the top",
@@ -713,7 +755,9 @@
      "kind": "activity",
      "minutes": 45,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "morning",
+     "speciality": "A sheer drop into the valley; clearest on an early, cloud-free morning."
     },
     {
      "name": "Lohagad Fort",
@@ -739,7 +783,8 @@
      "cost": 150,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Forts, caves and ghat views."
   },
   {
    "id": "panchgani",
@@ -763,7 +808,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunset",
+     "speciality": "A wide, flat plateau, popular at sunset."
     },
     {
      "name": "Mapro Garden",
@@ -789,7 +836,8 @@
      "cost": 350,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Table Land and strawberry farms."
   },
   {
    "id": "mahabaleshwar",
@@ -813,7 +861,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "morning",
+     "speciality": "Valley views that are clearest in the morning."
     },
     {
      "name": "Venna Lake",
@@ -839,7 +889,8 @@
      "cost": 350,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Valley viewpoints and strawberries."
   }
  ],
  "Delhi": [
@@ -946,7 +997,9 @@
      "kind": "activity",
      "minutes": 120,
      "cost": 50,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunrise",
+     "speciality": "The marble glows pink at sunrise, and it's quietest then. Closed on Fridays."
     },
     {
      "name": "Agra Fort",
@@ -962,7 +1015,9 @@
      "kind": "activity",
      "minutes": 45,
      "cost": 25,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunset",
+     "speciality": "Across the river from the Taj Mahal, known for sunset views of it."
     },
     {
      "name": "Mughlai lunch",
@@ -972,7 +1027,8 @@
      "cost": 500,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "The Taj Mahal, best at sunrise."
   },
   {
    "id": "rishikesh",
@@ -1004,7 +1060,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunset",
+     "speciality": "The Ganga aarti with lamps and chanting, every evening around sunset."
     },
     {
      "name": "Beatles Ashram",
@@ -1022,7 +1080,8 @@
      "cost": 400,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "The Ganga, its ghats and the evening aarti."
   }
  ],
  "Hyderabad": [
@@ -1088,7 +1147,8 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 100,
-     "indoor": false
+     "indoor": false,
+     "speciality": "Kayaking and boating on the reservoir."
     },
     {
      "name": "Resort lunch",
@@ -1172,7 +1232,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 40,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunrise",
+     "speciality": "A temple on the shore, best in the first light of morning."
     },
     {
      "name": "Five Rathas",
@@ -1198,7 +1260,8 @@
      "cost": 500,
      "indoor": true
     }
-   ]
+   ],
+   "speciality": "Shore temples and rock carvings by the sea."
   },
   {
    "id": "pondicherry_c",
@@ -1231,7 +1294,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "sunrise",
+     "speciality": "The beach faces east, so the sun rises straight out of the Bay of Bengal."
     },
     {
      "name": "Auroville visitor centre",
@@ -1381,7 +1446,9 @@
      "kind": "activity",
      "minutes": 60,
      "cost": 0,
-     "indoor": false
+     "indoor": false,
+     "best_time": "afternoon",
+     "speciality": "A Saturday craft market under the trees, with Baul singers."
     },
     {
      "name": "Lunch at a local eatery",

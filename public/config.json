@@ -1,6 +1,14 @@
 {
   "examples": [
     {
+      "label": "Sunrise from Bangalore",
+      "text": "Day trip from Bangalore on Saturday to catch a sunrise, ₹4000 for two, back by afternoon."
+    },
+    {
+      "label": "Five days in Goa",
+      "text": "5 days in Goa next month, ₹40000 for the two of us, beaches, food and a slow pace."
+    },
+    {
       "label": "Tired in Bangalore",
       "text": "Bangalore, 4 hours, ₹2000, tired but want something fun. Food, music and walks. Vegetarian, no crowds."
     },

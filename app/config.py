@@ -32,6 +32,12 @@ class Settings:
     router_max_tokens: int
     compose_max_tokens: int
     max_revisions: int
+    planner_max_steps: int
+    planner_max_tools: int
+    planner_seconds: float
+    writer_seconds: float
+    writer_max_tokens: int
+    total_seconds: float
     history_window: int
     search_api_key: str
     firecrawl_api_key: str
@@ -57,6 +63,12 @@ def load_settings() -> Settings:
         router_max_tokens=_int("LLM_MAX_TOKENS_ROUTER", 450),
         compose_max_tokens=_int("LLM_MAX_TOKENS_COMPOSE", 1800),
         max_revisions=_int("MAX_REVISIONS", 2),
+        planner_max_steps=_int("PLANNER_MAX_STEPS", 5),
+        planner_max_tools=_int("PLANNER_MAX_TOOLS", 3),
+        planner_seconds=_float("PLANNER_SECONDS", 28),
+        writer_seconds=_float("WRITER_SECONDS", 12),
+        writer_max_tokens=_int("WRITER_MAX_TOKENS", 700),
+        total_seconds=_float("TOTAL_SECONDS", 55),
         history_window=_int("HISTORY_WINDOW", 2),
         search_api_key=os.getenv("SEARCH_API_KEY", "").strip(),
         firecrawl_api_key=os.getenv("FIRECRAWL_API_KEY", "").strip(),
