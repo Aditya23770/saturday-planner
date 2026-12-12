@@ -1,0 +1,22 @@
+{
+  "examples": [
+    {"label": "Tired in Bangalore", "text": "Bangalore, 4 hours, ₹2000, tired but want something fun. Food, music and walks. Vegetarian, no crowds."},
+    {"label": "Rainy Mumbai", "text": "It's pouring in Mumbai. A cosy afternoon with art and good coffee, ₹1500, about 3 hours, indoors only."},
+    {"label": "₹600 in Delhi", "text": "Delhi this evening, only ₹600, 3 hours. History and street food."},
+    {"label": "Full day in Pune", "text": "Full day in Pune with a friend on Sunday, ₹3000, books, food and a long walk. Vegetarian."},
+    {"label": "Date night", "text": "Date night in Hyderabad tomorrow from 6, ₹2500, somewhere calm with live music."},
+    {"label": "Parents visiting", "text": "My parents are visiting Chennai on Saturday. 5 hours, ₹3000, easy walking, vegetarian food."},
+    {"label": "Solo reset", "text": "Need a solo reset in Bangalore on Sunday morning. 3 hours, ₹1000, quiet, books and a lake."},
+    {"label": "Goa on a budget", "text": "Goa, Saturday, 6 hours, ₹1500, beaches are fine but I'd like some culture and local food."}
+  ],
+  "loader": [
+    "Reading what you're after",
+    "Checking the sky for that day",
+    "Looking for places near you",
+    "Seeing what's on that day",
+    "Fitting it into your time and budget",
+    "Double-checking every stop"
+  ],
+  "occasions": ["Date", "Friends", "Family", "Solo reset", "Visitor"],
+  "quick_edits": ["Make it cheaper", "Start an hour later", "More relaxed", "Add live music"]
+}

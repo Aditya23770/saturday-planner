@@ -16,7 +16,10 @@ from app.schemas import Candidate
 from app.tools.costs import typical
 from app.tools.geo import USER_AGENT, haversine_km
 
-OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]
+# Public Overpass servers, raced: the first good answer wins. overpass.kumi.systems was dropped after it
+# started returning an HTML page instead of JSON.
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
 CURATED_PATH = Path(__file__).resolve().parent.parent / "data" / "curated.json"
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
 CACHE_SECONDS = 6 * 3600
@@ -54,9 +57,9 @@ def _query(lat: float, lon: float, radius: int, interests: list[str], vegetarian
         if flt in seen:
             continue
         seen.add(flt)
-        parts.append(f'nwr{flt}(around:{radius},{lat},{lon})->.s{i};.s{i} out center {limit};')
+        parts.append(f'nw{flt}(around:{radius},{lat},{lon});out center {min(limit, 30)};')
         cats.append(cat)
-    return "[out:json][timeout:9];" + "".join(parts), cats
+    return "[out:json][timeout:8];" + "".join(parts), cats
 
 
 def _category(tags: dict) -> str:
@@ -130,14 +133,14 @@ def _score(c: Candidate, centre: tuple[float, float], tag_count: int) -> float:
 
 
 async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: bool, currency: str,
-                     http: httpx.AsyncClient, radius: int = 6000) -> list[Candidate]:
+                     http: httpx.AsyncClient, radius: int = 3500, timeout: float = 9) -> list[Candidate]:
     query, _ = _query(lat, lon, radius, interests, vegetarian)
     key = f"{lat:.3f},{lon:.3f}|{query}"
     cached = _CACHE.get(key)
     if cached and time.time() - cached[0] < CACHE_SECONDS:
         elements = cached[1]
     else:
-        elements = await _fetch_overpass(query, http)
+        elements = await _fetch_overpass(query, http, timeout)
         _CACHE[key] = (time.time(), elements)
     centre = (lat, lon)
     best: dict[str, tuple[float, Candidate]] = {}
@@ -161,11 +164,13 @@ async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: b
     return out[:36]
 
 
-async def _fetch_overpass(query: str, http: httpx.AsyncClient) -> list[dict]:
-    """Ask both public Overpass servers at once and take the first good answer."""
+async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 9) -> list[dict]:
+    """Ask every public Overpass server at once and take the first good answer."""
     async def one(url: str) -> list[dict]:
-        r = await http.post(url, data={"data": query}, headers={"User-Agent": USER_AGENT}, timeout=11)
+        r = await http.post(url, data={"data": query}, headers={"User-Agent": USER_AGENT}, timeout=timeout)
         r.raise_for_status()
+        if "json" not in r.headers.get("content-type", "json"):
+            raise ValueError("not JSON")
         return r.json().get("elements", [])
 
     tasks = [asyncio.create_task(one(u)) for u in OVERPASS]

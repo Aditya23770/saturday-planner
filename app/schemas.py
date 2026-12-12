@@ -17,11 +17,30 @@ class PlanRequest(BaseModel):
     interests: list[str] = Field(default_factory=list, max_length=10)
     constraints: list[str] = Field(default_factory=list, max_length=10)
     answers: dict[str, str] = Field(default_factory=dict)  # replies to clarifying questions
+    lat: float | None = Field(None, ge=-90, le=90)   # from the browser, only if the user allows location
+    lon: float | None = Field(None, ge=-180, le=180)
+    day: str = Field("", max_length=40)          # "tomorrow", "Sunday", "2026-12-20"; default is Saturday
+    occasion: str = Field("", max_length=60)     # "date", "friends", "family", "solo reset", "visitor"
+    history: list["Turn"] = Field(default_factory=list, max_length=6)  # the last few turns, newest last
+    previous: "PreviousPlan | None" = None       # the plan on screen, for follow-up edits
 
     @field_validator("interests", "constraints")
     @classmethod
     def _clean(cls, items: list[str]) -> list[str]:
         return [i.strip()[:40] for i in items if i and i.strip()]
+
+
+class Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field("", max_length=600)
+
+
+class PreviousPlan(BaseModel):
+    """What the browser keeps from the last plan so a follow-up can change one thing."""
+
+    prefs: dict = Field(default_factory=dict)
+    stop_ids: list[str] = Field(default_factory=list, max_length=8)
+    stop_names: list[str] = Field(default_factory=list, max_length=8)
 
 
 Energy = Literal["low", "medium", "high"]
@@ -33,6 +52,9 @@ class Preferences(BaseModel):
     currency: str = "INR"
     hours: float = 0            # time available
     start_time: str = "16:00"   # HH:MM
+    date: str = ""              # ISO date of the outing
+    day_label: str = ""         # "Saturday 19 Dec"
+    occasion: str = ""
     energy: Energy = "medium"
     mood: str = ""
     interests: list[str] = Field(default_factory=list)
@@ -40,9 +62,11 @@ class Preferences(BaseModel):
     vegan: bool = False
     avoid_crowds: bool = False
     indoor_only: bool = False
+    step_free: bool = False
     other_constraints: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)   # defaults we filled in, shown to the user
     search_queries: list[str] = Field(default_factory=list)  # what the parser wants searched on the web
+    web_pages: int | None = None  # 0..3 pages of fresh web context the model asked for; None means the default
 
 
 class Question(BaseModel):
@@ -106,3 +130,19 @@ class Plan(BaseModel):
     weather_note: str = ""
     composed_by: Literal["model", "rules"] = "model"
     issues: list[Issue] = Field(default_factory=list)
+    day_label: str = ""
+    sources: list[str] = Field(default_factory=list)  # where the data came from, in plain words
+
+
+class Route(BaseModel):
+    """The router's verdict on a message (model call 1, with rules as a floor)."""
+
+    safety: Literal["ok", "injection", "unsafe"] = "ok"
+    scope: Literal["in", "partial", "out"] = "in"
+    intent: Literal["plan", "edit", "help", "chat"] = "plan"
+    reply: str = ""            # what to say for help, chat, out of scope or unsafe; a one-line note for partial
+    edit: str = ""             # the change asked for, in plain words, when intent is edit
+    left_out: str = ""         # for partial scope: the part we won't do
+
+
+PlanRequest.model_rebuild()

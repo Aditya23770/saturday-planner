@@ -2,8 +2,11 @@ from datetime import datetime, timezone
 
 from app.llm import extract_json
 from app.schemas import PlanRequest
+from datetime import date
 from app.tools.preferences import merge, parse_budget, parse_hours, parse_start, rule_preferences
 from app.tools.weather import plan_date, summarise
+
+TODAY = date(2026, 12, 13)
 
 
 def test_free_text_rules():
@@ -29,13 +32,13 @@ def test_hours_and_start():
 
 def test_structured_beats_model_and_model_cannot_invent_city():
     req = PlanRequest(city="Mumbai", budget=900, available_time="2 hours")
-    prefs, q = merge(req, rule_preferences(req), {"city": "Pune", "budget": 5000, "hours": 9})
+    prefs, q = merge(req, rule_preferences(req), {"city": "Pune", "budget": 5000, "hours": 9}, TODAY)
     assert (prefs.city, prefs.budget, prefs.hours) == ("Mumbai", 900, 2) and not q
 
 
 def test_defaults_become_visible_assumptions():
     req = PlanRequest(text="something fun in Pune with $ no idea", budget=1000)
-    prefs, q = merge(req, rule_preferences(req), None)
+    prefs, q = merge(req, rule_preferences(req), None, TODAY)
     assert not q and prefs.hours == 4 and any("4 hours" in a for a in prefs.assumptions)
 
 

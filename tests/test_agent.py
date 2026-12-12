@@ -78,7 +78,7 @@ def test_overpass_down_uses_curated_list(settings, world):
     plan = final_plan(events)["plan"]
     assert all(s["source"] in ("curated list", "Firecrawl") for s in plan["stops"])
     assert not any(s["candidate_id"] in ("cur-mtr", "cur-vb", "cur-rameshwaram") for s in plan["stops"])
-    assert any("curated" in t for t in plan["tradeoffs"])
+    assert any("hand-picked" in t for t in plan["tradeoffs"])
 
 
 def test_everything_down_still_answers(settings, world):

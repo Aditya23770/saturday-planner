@@ -1,18 +1,46 @@
-"""Settings come from environment variables only. No database, no other service to set up."""
+"""Settings come from environment variables only. No database, no other service to set up.
+
+Every limit that changes cost, speed or behaviour is a variable, so it can be tuned in Vercel without a deploy
+of new code.
+"""
 
 import os
 from dataclasses import dataclass
 
 
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class Settings:
+    app_name: str
     llm_base_url: str
     llm_model: str
     llm_api_key: str
     llm_timeout: float
+    router_max_tokens: int
+    compose_max_tokens: int
+    max_revisions: int
+    history_window: int
     search_api_key: str
     firecrawl_api_key: str
+    places_radius_m: int
+    places_timeout_s: float
+    events_timeout_s: float
+    events_soft_deadline_s: float
     rate_limit_per_minute: int
+    rate_limit_per_day: int
 
     @property
     def llm_ready(self) -> bool:
@@ -21,11 +49,21 @@ class Settings:
 
 def load_settings() -> Settings:
     return Settings(
+        app_name=os.getenv("APP_NAME", "Saunter").strip() or "Saunter",
         llm_base_url=os.getenv("LLM_BASE_URL", "https://api.together.ai/v1").strip(),
         llm_model=os.getenv("LLM_MODEL", "").strip(),
         llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
-        llm_timeout=float(os.getenv("LLM_TIMEOUT_SECONDS", "25") or 25),
+        llm_timeout=_float("LLM_TIMEOUT_SECONDS", 25),
+        router_max_tokens=_int("LLM_MAX_TOKENS_ROUTER", 450),
+        compose_max_tokens=_int("LLM_MAX_TOKENS_COMPOSE", 900),
+        max_revisions=_int("MAX_REVISIONS", 2),
+        history_window=_int("HISTORY_WINDOW", 2),
         search_api_key=os.getenv("SEARCH_API_KEY", "").strip(),
         firecrawl_api_key=os.getenv("FIRECRAWL_API_KEY", "").strip(),
-        rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "8") or 8),
+        places_radius_m=_int("PLACES_RADIUS_M", 3500),
+        places_timeout_s=_float("PLACES_TIMEOUT_S", 9),
+        events_timeout_s=_float("EVENTS_TIMEOUT_S", 14),
+        events_soft_deadline_s=_float("EVENTS_SOFT_DEADLINE_S", 11),
+        rate_limit_per_minute=_int("RATE_LIMIT_PER_MINUTE", 10),
+        rate_limit_per_day=_int("RATE_LIMIT_PER_DAY", 100),
     )

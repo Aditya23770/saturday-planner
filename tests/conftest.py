@@ -73,7 +73,7 @@ class FakeLLM:
         self.seen.append(body["messages"][1]["content"])
         if self.fail:
             return httpx.Response(503)
-        if system.startswith("You turn a person's description"):
+        if "Read the latest user message" in system:
             content = json.dumps(self.parse)
         else:
             content = json.dumps(self.replies.pop(0) if self.replies else {"stops": []})
@@ -83,12 +83,16 @@ class FakeLLM:
 
 @pytest.fixture
 def world():
-    from app.tools import places
+    from app.tools import events, places
     places._CACHE.clear()
+    events._CACHE.clear()
     return World()
 
 
 @pytest.fixture
 def settings():
-    return Settings(llm_base_url="https://llm.test/v1", llm_model="test-model", llm_api_key="k", llm_timeout=5,
-                    search_api_key="", firecrawl_api_key="fc", rate_limit_per_minute=100)
+    from dataclasses import replace
+    from app.config import load_settings
+    return replace(load_settings(), llm_base_url="https://llm.test/v1", llm_model="test-model", llm_api_key="k",
+                   llm_timeout=5, search_api_key="", firecrawl_api_key="fc", rate_limit_per_minute=100,
+                   rate_limit_per_day=1000, places_timeout_s=3, events_timeout_s=3, events_soft_deadline_s=3)

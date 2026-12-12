@@ -1,5 +1,8 @@
 """The agent loop: understand → gather (in parallel) → draft → check → revise → answer.
 
+The first model call is a router: it checks safety and scope, reads intent (plan, edit, help, chat) and
+pulls out preferences. Help, chat and refusals end there, with no tools run.
+
 It is a fixed graph rather than a free-roaming tool loop on purpose. A free loop needs one model call per
 tool decision (6 to 8 calls back to back, 15 to 30 seconds). Here the model makes 2 calls in the usual case
 (read the request, draft the plan) and a third only when the checker finds a problem, while the data tools
@@ -8,6 +11,7 @@ run at the same time. Every step is streamed to the browser as it happens, which
 
 import asyncio
 import time
+from datetime import date, datetime, timedelta, timezone
 from collections.abc import AsyncIterator
 
 import httpx
@@ -17,10 +21,8 @@ from app.llm import LLMClient, LLMError
 from app.schemas import Candidate, Plan, PlanRequest, Preferences
 from app.tools import events as events_tool
 from app.tools import geo, places, planning, weather
-from app.tools.preferences import fmt_money, parse_city, understand
+from app.tools.preferences import PERSONA, REFUSAL, fmt_money, help_reply, parse_city, understand
 from app.tools.geo import KNOWN_CITIES, canonical_city
-
-MAX_REVISIONS = 2
 
 
 def step(sid: str, label: str, status: str, detail: str = "", ms: int | None = None, tool: str = "") -> dict:
@@ -53,23 +55,57 @@ def generic_candidates(prefs: Preferences) -> list[Candidate]:
     return out
 
 
+def _today(req: PlanRequest) -> tuple[date, datetime]:
+    """The user's local date and time, from the city they mention (India by default)."""
+    name = canonical_city(req.city or parse_city(req.text) or "") if (req.city or parse_city(req.text)) else ""
+    offset = KNOWN_CITIES.get(name, {}).get("utc_offset", 5.5)
+    now = datetime.now(timezone.utc) + timedelta(hours=offset)
+    return now.date(), now
+
+
 async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
-              llm: LLMClient | None) -> AsyncIterator[dict]:
+              llm: LLMClient | None, examples: list[str] | None = None) -> AsyncIterator[dict]:
     started = time.perf_counter()
+    today, now = _today(req)
+    persona = PERSONA.format(app=settings.app_name)
 
     # Start the city lookup now if the city is already obvious, so it overlaps with reading the request.
     early_city = canonical_city(req.city or req.answers.get("city", "") or parse_city(req.text) or "") if (
         req.city or req.answers.get("city") or parse_city(req.text)) else ""
-    geo_task = asyncio.create_task(geo.geocode(early_city, http)) if early_city else None
+    geo_task = asyncio.create_task(geo.geocode(early_city, http)) if early_city and req.lat is None else None
 
-    # 1. parse_user_preferences
-    yield step("understand", "Understanding your request", "running", tool="parse_user_preferences")
+    # 1. understand + guardrails (model call 1)
+    yield step("understand", "Understanding your request", "running", tool="understand_request")
     t0 = time.perf_counter()
-    prefs, questions, how = await understand(req, llm)
-    detail = "Read with the model" if how == "model" else (
-        "Read with rules (model not configured)" if llm is None else "Read with rules (model unavailable)")
-    yield step("understand", "Understanding your request", "done", detail, _ms(t0), "parse_user_preferences")
-    yield {"type": "prefs", "prefs": prefs.model_dump(exclude={"search_queries"})}
+    prefs, questions, how, route = await understand(req, llm, today, settings.app_name, settings.history_window,
+                                                    settings.router_max_tokens)
+    if route.safety != "ok" or route.intent in ("help", "chat") or route.scope == "out":
+        if geo_task:
+            geo_task.cancel()
+        kind = "refused" if route.safety != "ok" else route.intent if route.scope != "out" or route.intent in (
+            "help", "chat") else "out_of_scope"
+        yield step("understand", "Understanding your request", "done", {
+            "refused": "Not something I can help with", "help": "A question about what I do",
+            "chat": "Just chatting", "out_of_scope": "Outside what I plan"}.get(kind, "Read"), _ms(t0),
+            "understand_request")
+        text = route.reply
+        if route.safety != "ok":
+            text = REFUSAL
+        elif not text:
+            text = help_reply(settings.app_name, req, examples or []) if kind in ("help", "out_of_scope") else (
+                "Happy to help. Tell me where you are and how much time you have, and I'll plan something.")
+        yield {"type": "reply", "kind": kind, "text": text,
+               "suggestions": (examples or [])[:2] if kind != "chat" or not req.history else []}
+        yield {"type": "done", "stats": _stats(started, llm)}
+        return
+
+    is_edit = route.intent == "edit" and bool(req.previous and req.previous.stop_ids)
+    detail = ("Read with the model" if how == "model" else
+              "Read with rules (model not configured)" if llm is None else "Read with rules (model unavailable)")
+    if is_edit:
+        detail = f"Changing your plan: {route.edit or req.text[:80]}"
+    yield step("understand", "Understanding your request", "done", detail, _ms(t0), "understand_request")
+    yield {"type": "prefs", "prefs": prefs.model_dump(exclude={"search_queries", "web_pages"})}
 
     if questions:
         if geo_task:
@@ -79,17 +115,35 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         return
 
     city = prefs.city
-    # 2. locate the city
+    # If a plan for today starts in the past, move it to the next half hour.
+    if prefs.date == today.isoformat():
+        h, m = map(int, prefs.start_time.split(":"))
+        if h * 60 + m < now.hour * 60 + now.minute + 20:
+            mins = now.hour * 60 + now.minute + 30
+            mins = (mins + 29) // 30 * 30
+            if mins < 23 * 60:
+                prefs.start_time = f"{mins // 60:02d}:{mins % 60:02d}"
+                prefs.assumptions.append(f"It's already past the start time, so the plan starts at {prefs.start_time}.")
+
+    # 2. locate: your position if you shared it and it is in this city, else the city centre
     yield step("locate", f"Finding {city} on the map", "running", tool="geocode")
     t0 = time.perf_counter()
-    try:
-        if geo_task is None or early_city != city:
-            if geo_task:
-                geo_task.cancel()
-            geo_task = asyncio.create_task(geo.geocode(city, http))
-        loc = await geo_task
-    except Exception:
-        loc = None
+    loc = None
+    if req.lat is not None and req.lon is not None:
+        centre = KNOWN_CITIES.get(city)
+        if centre is None or geo.haversine_km((req.lat, req.lon), (centre["lat"], centre["lon"])) <= 60:
+            loc = {"lat": req.lat, "lon": req.lon, "near_you": True}
+    if loc is None:
+        try:
+            if geo_task is None or early_city != city:
+                if geo_task:
+                    geo_task.cancel()
+                geo_task = asyncio.create_task(geo.geocode(city, http))
+            loc = await geo_task
+        except Exception:
+            loc = None
+    elif geo_task:
+        geo_task.cancel()
     if loc is None:
         yield step("locate", f"Finding {city} on the map", "failed", f"Could not find {city}.", _ms(t0), "geocode")
         yield {"type": "clarify", "questions": [{"id": "city", "text": f"I couldn't find {city}. Which city did you mean?",
@@ -97,26 +151,27 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         yield {"type": "done", "stats": _stats(started, llm)}
         return
     yield step("locate", f"Finding {city} on the map", "done",
-               f"{loc['lat']:.3f}, {loc['lon']:.3f}", _ms(t0), "geocode")
+               "Starting near you" if loc.get("near_you") else f"{loc['lat']:.3f}, {loc['lon']:.3f}", _ms(t0), "geocode")
 
-    offset = KNOWN_CITIES.get(city, {}).get("utc_offset", 5.5 if prefs.currency == "INR" else 0)
-    day = weather.plan_date(offset)
+    day = date.fromisoformat(prefs.date)
 
     # 3. gather data in parallel: weather, places, events
-    labels = {"weather": ("Checking Saturday's weather", "get_weather"),
-              "places": ("Finding places on OpenStreetMap", "get_activity_options + get_food_options"),
-              "events": ("Searching this weekend's events", "search_events")}
+    labels = {"weather": (f"Checking the weather for {prefs.day_label}", "get_weather"),
+              "places": ("Finding places on OpenStreetMap", "find_places"),
+              "events": ("Searching events on that day", "search_events")}
 
     async def get_weather():
         return await weather.saturday_forecast(loc["lat"], loc["lon"], day, http)
 
     async def get_places():
-        return await places.osm_places(loc["lat"], loc["lon"], prefs.interests, prefs.vegetarian, prefs.currency, http)
+        return await places.osm_places(loc["lat"], loc["lon"], prefs.interests, prefs.vegetarian, prefs.currency,
+                                       http, settings.places_radius_m, settings.places_timeout_s)
 
     async def get_events():
-        return await events_tool.search_events(city, prefs.interests, day.isoformat(), prefs.currency,
+        return await events_tool.search_events(city, prefs.interests, prefs.date, prefs.currency,
                                                prefs.search_queries, settings.firecrawl_api_key,
-                                               settings.search_api_key, http)
+                                               settings.search_api_key, http, settings.events_timeout_s,
+                                               pages=prefs.web_pages)
 
     for key, (label, tool) in labels.items():
         yield step(key, label, "running", tool=tool)
@@ -124,32 +179,47 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     tasks = {asyncio.create_task(_named(k, f)): k for k, f in
              (("weather", get_weather), ("places", get_places), ("events", get_events))}
     results: dict[str, object] = {}
-    for coro in asyncio.as_completed(list(tasks)):
-        key, value = await coro
-        results[key] = value
-        label, tool = labels[key]
-        ms = _ms(t0)
-        if isinstance(value, Exception):
-            fallback = {"weather": "Forecast unavailable; the plan keeps an indoor backup.",
-                        "places": "OpenStreetMap did not answer in time; using a fallback list.",
-                        "events": "Event search unavailable; planning with mapped places only."}[key]
-            yield step(key, label, "fallback", f"{fallback} ({reason(value)})", ms, tool)
-        else:
-            if key == "weather":
-                detail = f"Forecast for {value['date']} loaded"
+    pending = set(tasks)
+    deadline = time.perf_counter() + max(settings.places_timeout_s, settings.events_soft_deadline_s) + 1
+    while pending:
+        # Events have a soft deadline: once weather and places are in and the deadline passes, plan without them.
+        timeout = max(0.05, deadline - time.perf_counter())
+        done, pending = await asyncio.wait(pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            key, value = task.result()
+            results[key] = value
+            label, tool = labels[key]
+            ms = _ms(t0)
+            if isinstance(value, Exception):
+                fallback = {"weather": "Forecast unavailable; the plan keeps an indoor backup.",
+                            "places": "OpenStreetMap did not answer in time; using a fallback list.",
+                            "events": "Event search unavailable; planning with mapped places only."}[key]
+                yield step(key, label, "fallback", f"{fallback} ({reason(value)})", ms, tool)
+            elif key == "weather":
+                yield step(key, label, "done", f"Forecast for {value['date']} loaded", ms, tool)
             elif key == "places":
-                detail = f"{len(value)} places nearby"
+                yield step(key, label, "done", f"{len(value)} places nearby", ms, tool)
             else:
                 leads, provider = value
-                detail = f"{len(leads)} leads via {provider}"
-            yield step(key, label, "done", detail, ms, tool)
+                if provider == "skipped":
+                    yield step(key, label, "skipped", "Not needed for this plan", ms, tool)
+                else:
+                    yield step(key, label, "done", f"{len(leads)} leads via {provider}", ms, tool)
+        if pending and time.perf_counter() >= deadline:
+            for task in pending:
+                task.cancel()
+                key = tasks[task]
+                label, tool = labels[key]
+                yield step(key, label, "fallback", "Took too long; planning without it.", _ms(t0), tool)
+            pending = set()
 
     start_hour = int(prefs.start_time[:2])
-    wx = weather.summarise(None if isinstance(results.get("weather"), Exception) else results.get("weather"),
+    wx = weather.summarise(None if isinstance(results.get("weather"), (Exception, type(None))) else results.get("weather"),
                            start_hour, prefs.hours)
     yield {"type": "weather", "weather": wx}
 
     found = results.get("places")
+    sources = []
     source_note = ""
     if isinstance(found, Exception) or not found:
         curated = places.curated_places(city, prefs.currency)
@@ -161,23 +231,32 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             found, source_note = generic_candidates(prefs), "generic"
             yield step("places", labels["places"][0], "fallback",
                        "No place data reachable; using general ideas you can match locally", None, labels["places"][1])
+    else:
+        sources.append("Places from OpenStreetMap")
+    if not isinstance(results.get("weather"), (Exception, type(None))):
+        sources.append("Forecast from Open-Meteo")
     ev = results.get("events")
-    leads = [] if isinstance(ev, Exception) or not ev else ev[0]
+    leads = [] if isinstance(ev, (Exception, type(None))) or not ev else ev[0]
     if leads:
+        sources.append(f"Event leads from {ev[1].replace(' (cached)', '')}")
         yield {"type": "leads", "events": [{"name": c.name, "url": c.url, "note": c.note} for c in leads]}
 
     candidates = list(found) + leads
     by_id = {c.id: c for c in candidates}
+    on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
+    change = (route.edit or req.text) if is_edit else ""
 
-    # 4. estimate_cost is applied inside schedule(); 5. generate + validate (+ revise)
+    # 4. draft (model call 2), check in code, revise with the checker's messages
     plan: Plan | None = None
     if llm is not None:
-        yield step("draft", "Drafting the plan", "running", tool="generate_plan")
+        yield step("draft", "Changing the plan" if is_edit else "Drafting the plan", "running", tool="generate_plan")
         t0 = time.perf_counter()
         data, feedback = None, ""
-        for attempt in range(MAX_REVISIONS + 1):
+        for attempt in range(settings.max_revisions + 1):
             try:
-                data = await planning.model_draft(llm, prefs, candidates, wx, feedback, data)
+                data = await planning.model_draft(llm, prefs, candidates, wx, feedback, data, persona=persona,
+                                                  change=change, on_screen=on_screen,
+                                                  max_tokens=settings.compose_max_tokens)
             except LLMError as exc:
                 sid = "draft" if attempt == 0 else f"revise{attempt}"
                 yield step(sid, "Drafting the plan" if attempt == 0 else "Fixing the plan", "fallback",
@@ -186,7 +265,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 break
             picks, unknown = planning.picks_from_model(data, by_id)
             if attempt == 0:
-                yield step("draft", "Drafting the plan", "done", f"{len(picks)} stops proposed", _ms(t0), "generate_plan")
+                yield step("draft", "Changing the plan" if is_edit else "Drafting the plan", "done",
+                           f"{len(picks)} stops proposed", _ms(t0), "generate_plan")
             picks = planning._fit_time(picks, prefs, city) if picks else picks
             plan = planning.finish(planning.schedule(picks, prefs, city), data)
             plan.composed_by = "model"
@@ -206,9 +286,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 break
             yield step(f"check{attempt}", "Checking the plan" if attempt == 0 else "Re-checking the plan", "failed",
                        "; ".join(e.message for e in errors[:3]), _ms(t1), "validate_plan")
-            if attempt == MAX_REVISIONS:
+            if attempt == settings.max_revisions:
                 plan = None
-                yield step("repair", "Still not right after 2 fixes", "fallback",
+                yield step("repair", f"Still not right after {settings.max_revisions} fixes", "fallback",
                            "Switching to the rule-based planner, which enforces every limit.", None, "generate_plan")
                 break
             feedback = "\n".join(f"- {e.message}" for e in errors)
@@ -234,13 +314,19 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     if not plan.backup:
         plan.backup = planning.backup_text(plan, prefs, candidates, wx, city)
     plan.weather_note = wx["text"]
+    plan.day_label = prefs.day_label
     if source_note == "curated":
-        plan.tradeoffs.append("Live map data was unavailable, so these come from a curated list. Check hours before you go.")
+        sources.insert(0, "Places from a hand-picked list (live map data was unavailable)")
+        plan.tradeoffs.append("Live map data was unavailable, so these come from a hand-picked list. Check hours before you go.")
     elif source_note == "generic":
+        sources.insert(0, "General ideas (no place data could be reached)")
         plan.tradeoffs.append("No place data could be reached, so these are general ideas rather than named places.")
+    plan.sources = sources
     yield {"type": "plan", "plan": plan.model_dump(), "assumptions": prefs.assumptions,
+           "prefs": prefs.model_dump(exclude={"search_queries", "web_pages", "assumptions"}) | {"assumptions": prefs.assumptions},
            "budget": prefs.budget, "currency": prefs.currency, "hours": prefs.hours,
-           "budget_text": fmt_money(prefs.budget, prefs.currency)}
+           "budget_text": fmt_money(prefs.budget, prefs.currency), "edited": is_edit,
+           "note": route.left_out if route.scope == "partial" else ""}
     yield {"type": "done", "stats": _stats(started, llm)}
 
 

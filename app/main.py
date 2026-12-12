@@ -2,6 +2,7 @@
 
 import json
 import logging
+import random
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -19,8 +20,38 @@ from app.schemas import PlanRequest
 logging.basicConfig(level=logging.INFO)
 PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
 
-app = FastAPI(title="Saturday Planner", docs_url=None, redoc_url=None)
+app = FastAPI(title="Saunter", docs_url=None, redoc_url=None)
 _hits: dict[str, deque] = defaultdict(deque)
+_daily: dict[str, tuple[str, int]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    """Vercel puts the caller's address first in x-forwarded-for; x-real-ip is the fallback."""
+    raw = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip") or (
+        request.client.host if request.client else "?")
+    return raw.split(",")[0].strip()
+
+
+def _over_daily(ip: str, per_day: int) -> bool:
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    day, count = _daily.get(ip, (today, 0))
+    if day != today:
+        count = 0
+    if count >= per_day:
+        return True
+    _daily[ip] = (today, count + 1)
+    return False
+
+
+def _examples() -> list[str]:
+    """Example prompts from public/config.json, shuffled, for help replies."""
+    try:
+        data = json.loads((PUBLIC_DIR / "config.json").read_text(encoding="utf-8"))
+        items = list(data.get("examples", []))
+    except (OSError, ValueError):
+        return []
+    random.shuffle(items)
+    return [e["text"] if isinstance(e, dict) else str(e) for e in items]
 
 
 def _limited(ip: str, per_minute: int) -> bool:
@@ -37,7 +68,7 @@ def _limited(ip: str, per_minute: int) -> bool:
 @app.get("/api/health")
 async def health() -> dict:
     settings = load_settings()
-    return {"ok": True, "model_configured": settings.llm_ready, "model": settings.llm_model or None,
+    return {"ok": True, "app": settings.app_name, "model_configured": settings.llm_ready, "model": settings.llm_model or None,
             "event_search": "firecrawl" if settings.firecrawl_api_key else
             "tavily" if settings.search_api_key else "keyless"}
 
@@ -47,8 +78,7 @@ async def diag(request: Request) -> dict:
     """Runs each data tool once for Bangalore and reports what answered. No secrets in the output."""
     from app.tools import events, places, weather
     settings = load_settings()
-    ip = (request.headers.get("x-forwarded-for") or "?").split(",")[0].strip()
-    if _limited("diag:" + ip, 3):
+    if _limited("diag:" + _client_ip(request), 3):
         return {"error": "rate limited"}
     out: dict = {}
     async with httpx.AsyncClient(follow_redirects=True) as http:
@@ -60,10 +90,13 @@ async def diag(request: Request) -> dict:
             except Exception as exc:  # report, don't raise
                 detail = getattr(getattr(exc, "response", None), "text", "")[:300]
                 out[name] = {"ok": False, "ms": int((time.perf_counter() - t) * 1000), "error": repr(exc)[:300], "body": detail}
-        day = weather.plan_date(5.5)
+        from datetime import date, timedelta
+        today = date.today()
+        day = today + timedelta(days=(5 - today.weekday()) % 7)
         await probe("weather", weather.saturday_forecast(12.9716, 77.5946, day, http))
-        await probe("overpass", places.osm_places(12.9716, 77.5946, ["walks", "music"], True, "INR", http))
-        query, _ = places._query(12.9716, 77.5946, 3000, ["walks"], False)
+        await probe("overpass", places.osm_places(12.9716, 77.5946, ["walks", "music"], True, "INR", http,
+                                                  settings.places_radius_m, settings.places_timeout_s))
+        query, _ = places._query(12.9716, 77.5946, settings.places_radius_m, ["walks"], False)
         for url in places.OVERPASS:
             t = time.perf_counter()
             try:
@@ -72,26 +105,32 @@ async def diag(request: Request) -> dict:
                             "type": r.headers.get("content-type"), "head": r.text[:200]}
             except Exception as exc:
                 out[url] = {"error": repr(exc)[:200]}
-        await probe("events", events.search_events("Bangalore", ["music"], day.isoformat(), "INR", [],
-                                                   settings.firecrawl_api_key, settings.search_api_key, http))
+        if request.query_params.get("events") == "1":  # costs search credits, so only on request
+            await probe("events", events.search_events("Bangalore", ["music"], day.isoformat(), "INR", [],
+                                                       settings.firecrawl_api_key, settings.search_api_key, http,
+                                                       settings.events_timeout_s))
     return out
 
 
 @app.post("/api/plan")
 async def plan(req: PlanRequest, request: Request):
     settings = load_settings()
-    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0]
-    if _limited(ip.strip(), settings.rate_limit_per_minute):
-        return JSONResponse({"error": "Too many plans in a minute. Try again shortly."}, status_code=429)
+    ip = _client_ip(request)
+    if _limited(ip, settings.rate_limit_per_minute):
+        return JSONResponse({"error": "That's a lot of plans in a minute. Give it a moment and try again."},
+                            status_code=429)
+    if _over_daily(ip, settings.rate_limit_per_day):
+        return JSONResponse({"error": "You've reached today's limit. Come back tomorrow for more plans."},
+                            status_code=429)
     if not (req.text.strip() or req.city or req.interests or req.mood or req.answers):
-        return JSONResponse({"error": "Tell me a little about your Saturday first."}, status_code=400)
+        return JSONResponse({"error": "Tell me a little about your day first."}, status_code=400)
 
     async def stream():
         http = httpx.AsyncClient(follow_redirects=True)
         llm = LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_api_key,
                         settings.llm_timeout) if settings.llm_ready else None
         try:
-            async for event in agent.run(req, settings, http, llm):
+            async for event in agent.run(req, settings, http, llm, _examples()):
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception:  # never leave the browser hanging on a half-finished stream
             logging.exception("plan failed")

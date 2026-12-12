@@ -10,15 +10,23 @@ typical-cost table, not from the snippet.
 
 import asyncio
 import hashlib
+import os
 import re
+import time
 
 import httpx
 
 from app.schemas import Candidate
 from app.tools.costs import typical
 
-INDIA_SITES = ["allevents.in", "district.in", "insider.in", "bookmyshow.com", "highape.com", "skillboxes.com", "lbb.in"]
-GLOBAL_SITES = ["eventbrite.com", "allevents.in", "timeout.com", "dice.fm", "meetup.com"]
+# Listing sites the search is limited to. Overridable with EVENT_DOMAINS_IN / EVENT_DOMAINS_GLOBAL (comma-separated).
+INDIA_SITES = [d.strip() for d in os.getenv("EVENT_DOMAINS_IN", "allevents.in,district.in,bookmyshow.com,highape.com").split(",") if d.strip()]
+GLOBAL_SITES = [d.strip() for d in os.getenv("EVENT_DOMAINS_GLOBAL", "eventbrite.com,allevents.in,timeout.com,dice.fm").split(",") if d.strip()]
+SCRAPE = os.getenv("EVENTS_SCRAPE", "1") != "0"   # read the result pages too, so the planner sees real details
+RESULTS = int(os.getenv("EVENTS_RESULTS", "3") or 3)   # the most pages one search may read (credits scale with it)
+EVENT_WORDS = {"music", "theatre", "comedy", "movies", "games"}
+CACHE_SECONDS = 6 * 3600
+_CACHE: dict[str, tuple[float, list[Candidate], str]] = {}
 NOISE = re.compile(r"\b(login|sign in|privacy|careers|terms)\b", re.I)
 
 
@@ -27,54 +35,100 @@ def sites_for(currency: str) -> list[str]:
 
 
 def build_queries(city: str, interests: list[str], day: str, extra: list[str]) -> list[str]:
+    """One query keeps search cost and latency down; the model's own query wins when it names the city."""
     topics = [i for i in interests if i not in ("food", "walks")][:2] or ["things to do"]
-    month = day[:7] if day else ""
-    queries = [f"{t} events in {city} this weekend {month}".strip() for t in topics]
-    queries += [q for q in extra if city.lower() in q.lower()]
-    return list(dict.fromkeys(queries))[:2]
+    when = _human_day(day)
+    own = [q for q in extra if city.lower() in q.lower()]
+    return (own or [f"{' and '.join(topics)} events in {city} {when}".strip()])[:1]
 
 
-async def _firecrawl(query: str, sites: list[str], key: str, http: httpx.AsyncClient) -> list[dict]:
+def _human_day(day: str) -> str:
+    from datetime import date
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        return "this weekend"
+    return d.strftime("%d %B %Y").lstrip("0")
+
+
+def pages_needed(asked: int | None, interests: list[str]) -> int:
+    """How many pages to read. The model decides (0 to 3); without it, 1, or 2 when events are the point."""
+    if asked is not None:
+        return max(0, min(RESULTS, asked))
+    return min(RESULTS, 2 if EVENT_WORDS & set(interests) else 1)
+
+
+async def _firecrawl(query: str, sites: list[str], key: str, http: httpx.AsyncClient, timeout: float,
+                     limit: int) -> list[dict]:
     scoped = f"{query} ({' OR '.join('site:' + s for s in sites)})"
     headers = {"Authorization": f"Bearer {key}"}
     response = await http.post("https://api.firecrawl.dev/v2/search", headers=headers,
-                               json={"query": scoped, "limit": 6, "tbs": "qdr:m"}, timeout=8)
+                               json=_firecrawl_body(scoped, limit), timeout=timeout)
     if response.status_code == 404:
         response = await http.post("https://api.firecrawl.dev/v1/search", headers=headers,
-                                   json={"query": scoped, "limit": 6}, timeout=8)
+                                   json={"query": scoped, "limit": limit}, timeout=timeout)
     response.raise_for_status()
     data = response.json().get("data")
     rows = data.get("web", []) if isinstance(data, dict) else (data or [])
-    return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("description", "")} for r in rows]
+    return [{"title": r.get("title", ""), "url": r.get("url", ""),
+             "snippet": excerpt(r.get("markdown") or "") or r.get("description", "")} for r in rows]
 
 
-async def _tavily(query: str, sites: list[str], key: str, http: httpx.AsyncClient) -> list[dict]:
-    response = await http.post("https://api.tavily.com/search", timeout=8, json={
-        "api_key": key, "query": query, "max_results": 6, "include_domains": sites})
+def _firecrawl_body(query: str, limit: int = RESULTS) -> dict:
+    body = {"query": query, "limit": limit, "sources": ["web"]}
+    if SCRAPE:
+        body["scrapeOptions"] = {"formats": ["markdown"], "onlyMainContent": True}
+    return body
+
+
+DATE_HINT = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|\b\d{1,2}\s?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|"
+                       r"\b\d{1,2}(:\d\d)?\s?(am|pm)\b|₹|\brs\.?\s?\d|\$\d|venue|tickets?", re.I)
+
+
+def excerpt(markdown: str, limit: int = 260) -> str:
+    """The few lines of a scraped page that carry dates, times, prices or the venue: the planner's evidence."""
+    lines = [re.sub(r"[#*_>\[\]()!|`]+", " ", ln).strip() for ln in markdown.splitlines()]
+    lines = [re.sub(r"https?://\S+", "", ln) for ln in lines if 12 <= len(ln) <= 220]
+    picked = [ln.strip() for ln in lines if DATE_HINT.search(ln)][:4]
+    return re.sub(r"\s+", " ", "; ".join(picked))[:limit]
+
+
+async def _tavily(query: str, sites: list[str], key: str, http: httpx.AsyncClient, timeout: float,
+                  limit: int) -> list[dict]:
+    response = await http.post("https://api.tavily.com/search", timeout=timeout, json={
+        "api_key": key, "query": query, "max_results": limit, "include_domains": sites})
     response.raise_for_status()
     return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
             for r in response.json().get("results", [])]
 
 
-async def _keyless(query: str) -> list[dict]:
+async def _keyless(query: str, limit: int) -> list[dict]:
     def run() -> list[dict]:
         from ddgs import DDGS  # imported lazily: it is only needed on this fallback path
-        rows = DDGS().text(query, max_results=6, timelimit="w")
+        rows = DDGS().text(query, max_results=limit, timelimit="w")
         return [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")} for r in rows]
     return await asyncio.wait_for(asyncio.to_thread(run), timeout=7)
 
 
 async def search_events(city: str, interests: list[str], day: str, currency: str, extra_queries: list[str],
-                        firecrawl_key: str, search_key: str, http: httpx.AsyncClient) -> tuple[list[Candidate], str]:
-    """Returns event leads and which search provider answered."""
+                        firecrawl_key: str, search_key: str, http: httpx.AsyncClient,
+                        timeout: float = 14, pages: int | None = None) -> tuple[list[Candidate], str]:
+    """Returns event leads and which search provider answered. pages=0 skips the web entirely."""
+    limit = pages_needed(pages, interests)
+    if limit == 0:
+        return [], "skipped"
     queries = build_queries(city, interests, day, extra_queries)
     sites = sites_for(currency)
+    key = f"{city}|{day}|{limit}|{'|'.join(queries)}"
+    hit = _CACHE.get(key)
+    if hit and time.time() - hit[0] < CACHE_SECONDS:
+        return hit[1], hit[2] + " (cached)"
     if firecrawl_key:
-        provider, call = "Firecrawl", lambda q: _firecrawl(q, sites, firecrawl_key, http)
+        provider, call = "Firecrawl", lambda q: _firecrawl(q, sites, firecrawl_key, http, timeout, limit)
     elif search_key:
-        provider, call = "Tavily", lambda q: _tavily(q, sites, search_key, http)
+        provider, call = "Tavily", lambda q: _tavily(q, sites, search_key, http, timeout, limit)
     else:
-        provider, call = "web search", _keyless
+        provider, call = "web search", lambda q: _keyless(q, limit)
     results = await asyncio.gather(*(call(q) for q in queries), return_exceptions=True)
     rows = [r for batch in results if isinstance(batch, list) for r in batch]
     if not rows and all(isinstance(b, Exception) for b in results):
@@ -89,6 +143,8 @@ async def search_events(city: str, interests: list[str], day: str, currency: str
         out.append(Candidate(
             id="evt-" + hashlib.sha1(url.encode()).hexdigest()[:8], name=title[:90], kind="event", category="event",
             cost_pp=cost, duration_min=minutes, indoor=True, source=provider, url=url[:300],
-            note=(row.get("snippet") or "")[:220],
+            note=(row.get("snippet") or "")[:260],
         ))
-    return out[:6], provider
+    out = out[:limit]
+    _CACHE[key] = (time.time(), out, provider)
+    return out, provider

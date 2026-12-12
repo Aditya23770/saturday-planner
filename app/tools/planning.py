@@ -197,13 +197,22 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
         prev = best
     picks = _fit_time(picks, prefs, city)
     plan = schedule(picks, prefs, city)
-    while plan.total_cost > prefs.budget and len(picks) > 2:
+    while plan.total_cost > prefs.budget and picks:
         priciest = max(range(len(picks)), key=lambda k: picks[k][0].cost_pp)
-        picks.pop(priciest)
+        taken = {c.id for c, _, _ in picks}
+        cheaper = [c for c in pool if c.id not in taken and c.cost_pp < picks[priciest][0].cost_pp]
+        if cheaper:   # swap the priciest stop for the cheapest one left before giving up a stop
+            alt = min(cheaper, key=lambda c: (c.cost_pp, -_score(c, prefs, None, weather, 0, city)))
+            picks[priciest] = (alt, alt.duration_min, _why(alt, prefs, 0))
+        elif len(picks) > 1:
+            picks.pop(priciest)
+        else:
+            break
         picks = _fit_time(picks, prefs, city)
         plan = schedule(picks, prefs, city)
     plan.composed_by = "rules"
-    plan.title = f"A {('calm' if prefs.energy == 'low' else 'easy')} Saturday in {city}"
+    day = prefs.day_label.split(", ")[-1].split(" ")[0] if prefs.day_label else "day"
+    plan.title = f"A {('calm' if prefs.energy == 'low' else 'easy')} {day} in {city}"
     plan.summary = "Built from nearby places that match what you asked for, with times and costs worked out."
     return plan
 
@@ -245,15 +254,17 @@ def backup_text(plan: Plan, prefs: Preferences, candidates: list[Candidate], wea
 
 # ---------- model writer ----------
 
-COMPOSE_SYSTEM = """You plan one realistic Saturday outing for a person, using ONLY places from the list you are given.
+COMPOSE_TASK = """Plan one realistic outing for the user, using ONLY places from the list you are given.
 Each place line is: id | name | kind | category | area | cost per person | usual minutes | indoor/outdoor | notes.
 Rules:
 - Pick 2 to 5 stops by id, in the order they should happen. Use only ids from the list.
 - Choose minutes for each stop (25 to 180). The app adds travel time and works out all costs and times.
-- Respect the person's budget, time, diet, energy and crowd preferences. Tired means fewer, calmer stops.
+- Respect the budget, time, diet, energy, crowd and access needs. Tired means fewer, calmer stops.
+- Fit the occasion: a date wants a calm, nice spot; family wants easy and seated; a visitor wants local character.
 - Keep outdoor stops out of rainy hours. Group stops that are close to each other.
-- An "event" is a lead found on the web this week: use at most one, only if it clearly fits.
-- For each stop write "why": one or two plain sentences on why it fits this person. No prices or times in "why".
+- An "event" is a lead found on the web for that day: use at most one, only if it clearly fits.
+- If "change" is given, keep the plan on screen and change only what it asks, then explain the change in "summary".
+- Write to the user as "you". For each stop, "why" is one or two plain sentences on why it fits you. No prices or times.
 - "tradeoffs": 2 or 3 short sentences on what you chose over what, and why.
 - "backup": one sentence with a plan B if it rains or a place is full, naming a place from the list.
 Return only JSON: {"title": str, "summary": str, "stops": [{"id": str, "minutes": int, "why": str}],
@@ -281,15 +292,20 @@ def candidate_table(candidates: list[Candidate], currency: str) -> str:
     return "\n".join(lines)
 
 
-def compose_input(prefs: Preferences, candidates: list[Candidate], weather: dict) -> str:
-    person = {
-        "budget": fmt_money(prefs.budget, prefs.currency), "hours": prefs.hours, "start": prefs.start_time,
-        "energy": prefs.energy, "mood": prefs.mood, "interests": prefs.interests, "vegetarian": prefs.vegetarian,
-        "avoid_crowds": prefs.avoid_crowds, "indoor_only": prefs.indoor_only, "other": prefs.other_constraints,
+def compose_input(prefs: Preferences, candidates: list[Candidate], weather: dict, change: str = "",
+                  on_screen: list[str] | None = None) -> str:
+    you = {
+        "day": prefs.day_label, "budget": fmt_money(prefs.budget, prefs.currency), "hours": prefs.hours,
+        "start": prefs.start_time, "energy": prefs.energy, "mood": prefs.mood, "occasion": prefs.occasion,
+        "interests": prefs.interests, "vegetarian": prefs.vegetarian, "avoid_crowds": prefs.avoid_crowds,
+        "indoor_only": prefs.indoor_only, "step_free": prefs.step_free, "other": prefs.other_constraints,
     }
-    return (f"Person: {json.dumps(person, ensure_ascii=False)}\n"
+    text = (f"You: {json.dumps(you, ensure_ascii=False)}\n"
             f"Weather: {weather.get('text')} Rainy hours: {weather.get('rainy_hours') or 'none'}\n"
             f"Places:\n{candidate_table(candidates, prefs.currency)}")
+    if change:
+        text += f"\nPlan on screen (ids in order): {', '.join(on_screen or [])}\nChange: <user>{change}</user>"
+    return text
 
 
 def picks_from_model(data: dict, by_id: dict[str, Candidate]) -> tuple[list[tuple[Candidate, int, str]], list[str]]:
@@ -323,9 +339,11 @@ def finish(plan: Plan, data: dict) -> Plan:
 
 
 async def model_draft(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], weather: dict,
-                      feedback: str = "", previous: dict | None = None) -> dict:
-    user = compose_input(prefs, candidates, weather)
+                      feedback: str = "", previous: dict | None = None, *, persona: str = "", change: str = "",
+                      on_screen: list[str] | None = None, max_tokens: int = 900) -> dict:
+    user = compose_input(prefs, candidates, weather, change, on_screen)
     if feedback and previous is not None:
         user += f"\n\n{REVISE_PREFIX}{feedback}\nYour last plan: {json.dumps(previous, ensure_ascii=False)}"
-    return await llm.chat_json(COMPOSE_SYSTEM, user, max_tokens=900, temperature=0.4,
+    system = (persona + "\n\n" if persona else "") + COMPOSE_TASK
+    return await llm.chat_json(system, user, max_tokens=max_tokens, temperature=0.4,
                                label="revise" if feedback else "compose")

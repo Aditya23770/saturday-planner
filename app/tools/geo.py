@@ -11,7 +11,7 @@ from urllib.parse import quote_plus
 
 import httpx
 
-USER_AGENT = "saturday-planner/0.1 (personal project)"
+USER_AGENT = "saunter-planner/0.2 (personal project)"
 
 KNOWN_CITIES: dict[str, dict] = {
     "Bangalore": {"lat": 12.9716, "lon": 77.5946, "aliases": ["bangalore", "bengaluru", "blr"], "currency": "INR",
@@ -95,3 +95,10 @@ def map_link(name: str, lat: float | None, lon: float | None, city: str) -> str:
     if lat is not None and lon is not None:
         return f"https://www.google.com/maps/search/?api=1&query={lat:.5f}%2C{lon:.5f}"
     return f"https://www.google.com/maps/search/?api=1&query={quote_plus(query)}"
+
+
+def nearest_city(lat: float, lon: float, max_km: float = 60) -> str | None:
+    """The known city closest to a point, in code (no API), if one is within max_km."""
+    best = min(KNOWN_CITIES, key=lambda n: haversine_km((lat, lon), (KNOWN_CITIES[n]["lat"], KNOWN_CITIES[n]["lon"])))
+    far = haversine_km((lat, lon), (KNOWN_CITIES[best]["lat"], KNOWN_CITIES[best]["lon"]))
+    return best if far <= max_km else None
