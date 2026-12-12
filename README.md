@@ -1,14 +1,59 @@
-# Saturday Planner
+# Saunter
 
-An agent that plans a realistic Saturday from your city, budget, time, mood and constraints, using real places, Saturday's forecast and this weekend's events, and shows its working as it goes.
+A small agent that plans a realistic day out. You type something like "Pune, Saturday, 4 hours, ₹2000. Tired but want something fun" and it comes back with a timed plan of real places nearby, that day's forecast, events that are on, a budget and time that add up, and a plan B. Then you can keep talking to it: "make it more relaxed", "swap the cafe", "what about Sunday instead".
 
-Full write-up coming with the final version.
+It started as my take on the "Perfect Saturday Planner" agent brief (plan a Saturday from city, budget, time, mood and constraints, using real tools and showing the reasoning), and I kept building it as a personal project.
 
-## Run locally
+Live: https://saturday-planner-pi.vercel.app
+
+## What it does
+
+- **Understands plain messages.** City, budget and currency, hours, start time, the day or a date range, mood and energy, interests, diet, crowds, indoor, step-free access, how many people are going, children, and the occasion. It asks a short question only when the city, or both budget and time, are missing.
+- **Uses real data.** Places come from OpenStreetMap (Overpass, with Nominatim as a fallback), the weather from Open-Meteo, and events from a Firecrawl search of listing sites. The model decides how many web pages it needs, from 0 to 3, so a walk in the park costs no search credits.
+- **Checks its own plan.** Code works out every time and price, then checks the plan against your budget and time, your diet, crowds, rain, opening hours, children and step-free needs, interests left uncovered and too many food stops. The model gets the problems back and revises. If it still fails, a rule-based planner builds a plan that respects every limit.
+- **Picks the best day.** Ask for "next weekend" or "20 to 24 Dec" and it compares rain, temperature and events across the days, picks one and tells you why. You can still pin your own day.
+- **Is useful on the day.** Each stop shows when it closes, and the plan tells you when to leave home if you share your location. You can share a plan as a link, add it to your calendar, or save it in your browser and plan it again next week.
+- **Stays in scope.** It refuses prompt injection, explains what it can do for anything off topic, and limits each IP address to 10 questions a minute and 100 a day.
+
+## How it works
+
+```
+message ──> router (1 model call) ──> preferences ──> weather ┐
+            scope, safety, intent,      merged with     places  ├─> compose (1 model call) ──> code checks ──> plan
+            fields, search queries      rules + form    events  ┘         ▲                        │
+                                                                          └──── revise with issues ┘
+                                                              fallback: rule planner (no model)
+```
+
+- FastAPI on Vercel, one streaming endpoint (`POST /api/plan`) that sends newline-delimited JSON events, so the page shows each step as it happens.
+- Any OpenAI-compatible model, set by environment variables. Two calls a plan, JSON mode and low reasoning effort.
+- No framework on the front end: one HTML file, one script, one stylesheet.
+
+Design notes are in [`docs/PRD.md`](docs/PRD.md) and [`docs/TRD.md`](docs/TRD.md), and each round of work has its own proposal in [`docs/rounds/`](docs/rounds/).
+
+## Run it locally
 
 ```bash
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env   # add LLM_MODEL and LLM_API_KEY; without them it plans with rules only
+cp .env.example .env      # set LLM_BASE_URL, LLM_MODEL, LLM_API_KEY; FIRECRAWL_API_KEY is optional
 uvicorn app.main:app --reload
-pytest
 ```
+
+Open http://localhost:8000. Without a model key it still plans, using the rule-based planner.
+
+## Tests and evals
+
+```bash
+pytest                                   # unit and flow tests; every outside service is faked
+python benchmarks/run_evals.py           # guardrail routing and plan checks, offline
+python benchmarks/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
+```
+
+## Configuration
+
+Everything is set by environment variables, listed with defaults in [`.env.example`](.env.example): the model, token limits, how many times the model may revise, search domains and limits, timeouts, the place search radius and the rate limits. Set `KV_REST_API_URL` and `KV_REST_API_TOKEN` (an Upstash Redis store) to share rate-limit counts across serverless instances.
+
+## How I used AI tools
+
+I built this with Claude Code as a pair programmer. I set the product direction, the order of the rounds, the cost limits and the review rules; Claude drafted most of the code, tests and docs to that brief. Each round went in as one pull request that I reviewed and merged. The planner itself calls an open model through an OpenAI-compatible API.
