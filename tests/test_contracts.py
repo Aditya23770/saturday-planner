@@ -42,7 +42,7 @@ def test_compose_contract():
 def test_prompts_carry_the_schema(settings, world):
     fake = FakeLLM(parse={"energy": "low"}, replies=[GOOD])
     run(BRIEF, settings, world, fake)
-    assert all("JSON Schema" in s for s in fake.systems)
+    assert all("JSON Schema" in s for s in fake.systems if "You are the writer agent" not in s)
     assert '"search_queries"' in fake.systems[0] and '"options"' in fake.systems[1]
 
 
@@ -52,7 +52,7 @@ def test_broken_router_answer_is_retried_with_the_errors(settings, world):
     events = run(BRIEF, settings, world, fake)
     assert "broke the output contract" in fake.seen[1] and "search_queries" in fake.seen[1]
     assert final_plan(events)["plan"]["composed_by"] == "model"
-    assert events[-1]["stats"]["llm_calls"] == 3
+    assert events[-1]["stats"]["llm_calls"] == 4   # extractor twice, planner, writer
 
 
 def test_compose_fixed_on_the_second_retry(settings, world):
@@ -60,7 +60,7 @@ def test_compose_fixed_on_the_second_retry(settings, world):
     fake = FakeLLM(parse={"energy": "low"}, replies=[broken, {"plan": "nope"}, GOOD])
     events = run(BRIEF, settings, world, fake)
     assert final_plan(events)["plan"]["composed_by"] == "model"
-    assert events[-1]["stats"]["llm_calls"] == 4                  # router + compose + 2 fixes
+    assert events[-1]["stats"]["llm_calls"] == 5                  # extractor + planner + 2 fixes + writer
 
 
 def test_compose_still_broken_after_two_retries_falls_back_to_rules(settings, world):

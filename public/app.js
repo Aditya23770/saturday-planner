@@ -11,24 +11,22 @@
   let previous = null;       // what the server needs to change the plan on screen
   let coords = null;         // {lat, lon} only after the user allows it
   let occasion = "";
-  let firstAsk = "";         // the message that started this plan, for saving and planning it again
+  let firstAsk = "";
+  let moods = [];            // ids of the mood chips tapped, at most 3         // the message that started this plan, for saving and planning it again
 
   // ---------- small helpers ----------
   const el = (tag, attrs = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
       if (k === "class") n.className = v; else if (k === "text") n.textContent = v;
-      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else if (v === false || v == null) continue;   // a false flag (hidden, disabled) means leave it off
+      else n.setAttribute(k, v === true ? "" : v);
     }
     kids.flat().forEach((k) => k != null && k !== false && n.append(k));
     return n;
   };
-  const money = (v, cur) => {
-    const sym = { INR: "₹", USD: "$", EUR: "€", GBP: "£" }[cur];
-    const n = Math.round(v).toLocaleString(cur === "INR" ? "en-IN" : "en-US");
-    return sym ? sym + n : `${n} ${cur}`;
-  };
-  const dur = (m) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? " " + (m % 60) + "m" : ""}` : `${m}m`);
+  const { money, dur, totalOf, toggleMood, readLines, applyStory } = window.Logic;
   const SKY = [[0, "--sky-night"], [7, "--sky-morning"], [11, "--sky-noon"], [15, "--sky-afternoon"], [18, "--sky-dusk"], [20, "--sky-night"]];
   const skyFor = (hhmm) => { const h = parseInt(hhmm, 10); let v = SKY[0][1]; SKY.forEach(([s, c]) => { if (h >= s) v = c; }); return `var(${v})`; };
   const safeUrl = (u) => (/^https?:\/\//i.test(u || "") ? u : null);
@@ -64,7 +62,7 @@
     return {
       text: text.value.trim(), city: $("city").value.trim(), day: $("day").value.trim(),
       budget: Number.isFinite(budget) ? budget : null, available_time: $("hours").value.trim(), start_time: $("start").value,
-      interests: pressed($("interests")), constraints: pressed($("constraints")), occasion,
+      interests: pressed($("interests")), constraints: pressed($("constraints")), occasion, moods: [...moods],
       ...(coords || {}),
     };
   }
@@ -127,23 +125,53 @@
     history.push({ role: "assistant", text: e.text.slice(0, 400) });
   }
 
+  // Quick questions. The answer rules live in clarify.js: one answer per question, a second tap clears it,
+  // typing replaces a picked option, and the questions lock once sent.
   function renderClarify(t, qs, body) {
-    const answers = {};
+    const C = window.Clarify;
+    let state = C.create(qs);
     const box = el("div", { class: "clarify" }, el("p", { class: "say", text: qs.length > 1 ? "A few quick questions so the plan fits." : "One quick question so the plan fits." }));
-    const go = () => send({ ...body, answers: { ...(body.answers || {}), ...answers } }, Object.values(answers).join(", "));
+    const views = [];
+    const goBtn = el("button", { type: "button", class: "primary", text: qs.length > 1 ? "Plan with these" : "Plan with this", disabled: "" });
+    const paint = () => {
+      const bad = C.problems(state);
+      views.forEach(({ q, buttons, input, hint }) => {
+        buttons.forEach((b) => { b.setAttribute("aria-pressed", String(C.isPicked(state, q.id, b.dataset.v))); if (state.sent) b.disabled = true; });
+        if (state.sent) input.readOnly = true;
+        hint.textContent = bad[q.id] || ""; hint.hidden = !bad[q.id];
+        input.setAttribute("aria-invalid", String(Boolean(bad[q.id])));
+      });
+      goBtn.disabled = !C.ready(state);
+      if (state.sent) { goBtn.textContent = "Sent"; box.classList.add("sent"); }
+    };
+    const go = () => {
+      if (!C.ready(state)) return;
+      const out = C.request(state, body);
+      if (out.budget != null && C.answers(state).budget) $("budget").value = String(out.budget);
+      if (C.answers(state).hours) $("hours").value = out.available_time;
+      const said = Object.values(C.answers(state)).join(", ");
+      state = C.send(state); paint();
+      send(out, said);
+    };
     qs.forEach((q) => {
-      const input = el("input", { placeholder: "Or type it", "aria-label": q.text });
-      input.addEventListener("input", () => { answers[q.id] = input.value; });
+      const kind = q.id === "budget" ? { inputmode: "numeric", placeholder: "Or type an amount" } : { placeholder: "Or type it" };
+      const input = el("input", { ...kind, "aria-label": q.text, maxlength: "200" });
+      const hint = el("p", { class: "hint", role: "status", hidden: "" });
+      input.addEventListener("input", () => { state = C.type(state, q.id, input.value); paint(); });
       input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
-      box.append(el("div", { class: "q" }, el("p", { text: q.text }),
-        el("div", { class: "opts" }, q.options.map((o) => el("button", { type: "button", class: "pill", "aria-pressed": "false", text: o, onclick: (ev) => {
-          ev.currentTarget.parentElement.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", "false"));
-          ev.currentTarget.setAttribute("aria-pressed", "true"); answers[q.id] = o; input.value = "";
-          if (qs.length === 1) go();
-        } }))), input));
+      const buttons = q.options.map((o) => el("button", { type: "button", class: "pill", "aria-pressed": "false", "data-v": o, text: o, onclick: () => {
+        state = C.pick(state, q.id, o);
+        if (C.isPicked(state, q.id, o)) input.value = "";
+        paint();
+        if (qs.length === 1 && C.ready(state)) go();
+      } }));
+      views.push({ q, buttons, input, hint });
+      box.append(el("div", { class: "q", role: "group", "aria-label": q.text }, el("p", { text: q.text }), el("div", { class: "opts" }, buttons), input, hint));
     });
-    if (qs.length > 1) box.append(el("button", { type: "button", class: "primary", text: "Plan with these", onclick: go }));
+    goBtn.addEventListener("click", go);
+    box.append(goBtn);
     t.turn.insertBefore(box, t.trace);
+    paint();
   }
 
   function planText(e) {
@@ -155,9 +183,6 @@
     return lines.join("\n");
   }
 
-  // Total for an option: the stops, plus the drive and the stay for a trip, plus any second day.
-  const totalOf = (p) => p.total_cost + (p.trip ? p.trip.travel_cost + p.trip.stay_cost : 0)
-    + (p.extra_days || []).reduce((a, d) => a + d.total_cost, 0);
 
   function renderPlan(t, e, readOnly = false) {
     const options = (e.options && e.options.length ? e.options : [e.plan]);
@@ -179,11 +204,13 @@
     const slot = el("div");
     wrap.append(slot);
     t.turn.insertBefore(wrap, t.trace);
-    const show = (i) => slot.replaceChildren(planCard(t, { ...e, plan: options[i] }, readOnly, (np) => {
+    t.options = options; t.shown = 0;
+    t.refresh = () => show(t.shown);
+    const show = (i) => (t.shown = i, slot.replaceChildren(planCard(t, { ...e, plan: options[i] }, readOnly, (np) => {
       options[i] = np; show(i);
       const tab = wrap.querySelectorAll(".option")[i];
       if (tab) tab.querySelector("span").textContent = `${money(totalOf(np), e.currency)}, ${dur(np.total_minutes)}`;
-    }));
+    })));
     show(0);
     if (!readOnly) history.push({ role: "assistant", text: `Plans: ${options.map((o) => o.label || o.title).join("; ")}` });
   }
@@ -195,10 +222,11 @@
     card.append(el("header", { class: "plan-head" },
       p.day_label && el("p", { class: "when", text: p.day_label + (p.weather_note ? `. ${p.weather_note}` : "") }),
       el("h2", { text: p.title || "Your day" }),
-      p.summary && el("p", { class: "plan-summary", text: p.summary }),
+      el("p", { class: "plan-summary", text: p.summary || "", hidden: !p.summary }),
       el("div", { class: "meters" },
         meter((p.people || 1) > 1 ? `Spend for ${p.people}` : "Spend", `${money(spend, cur)} of ${money(e.budget, cur)}`, spend / Math.max(1, e.budget)),
-        p.trip ? meter("Out for", p.trip.back_by ? `${p.trip.leave_at} to ${p.trip.back_by}` : `${p.trip.nights + 1} days`, 0)
+        (p.extra_days || []).length && !p.trip ? meter("Days", `${p.extra_days.length + 1} planned`, 0)
+        : p.trip ? meter("Out for", p.trip.back_by ? `${p.trip.leave_at} to ${p.trip.back_by}` : `${p.trip.nights + 1} days`, 0)
           : meter("Time", `${dur(p.total_minutes)} of ${dur(lim)}`, p.total_minutes / Math.max(1, lim)))));
     if (p.trip) {
       const tr = p.trip;
@@ -212,6 +240,7 @@
     }
     card.append(stopList(p, cur, readOnly, e, onChange));
     (p.extra_days || []).forEach((d) => card.append(el("section", { class: "day-two" },
+      d.day_label && el("p", { class: "when", text: d.day_label + (d.weather_note ? `. ${d.weather_note}` : "") }),
       el("h3", { text: d.title }), d.summary && el("p", { class: "plan-summary", text: d.summary }), stopList(d, cur, true, e))));
     if (p.backup) card.append(el("p", { class: "planb" }, el("strong", { text: "If it rains or a place is full: " }), p.backup));
 
@@ -256,7 +285,9 @@
       const body = el("div", { class: "stop-body" },
         el("h3", {}, link ? el("a", { href: link, target: "_blank", rel: "noopener", text: s.title }) : s.title),
         el("p", { class: "stop-meta", text: bits.join(", ") }),
-        s.why && el("p", { class: "stop-why", text: s.why }));
+        s.speciality && el("p", { class: "stop-known" }, el("strong", { text: "Known for " }), s.speciality.replace(/^known for /i, "").replace(/^./, (c) => c.toLowerCase())),
+        s.timing_note && el("p", { class: "stop-when", text: s.timing_note }),
+        el("p", { class: "stop-why", "data-why": s.candidate_id, text: s.why || "", hidden: !s.why }));
       const extra = [];
       if (safeUrl(s.url)) extra.push(el("a", { href: s.url, target: "_blank", rel: "noopener", text: s.kind === "event" ? "Event page" : "Website" }));
       const alts = (s.alternatives || []).filter((a) => a && a.id);
@@ -443,11 +474,11 @@
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let nl;
-        while ((nl = buf.indexOf("\n")) >= 0) { handle(t, buf.slice(0, nl), body); buf = buf.slice(nl + 1); }
+        const out = readLines(buf + dec.decode(value, { stream: true }));
+        buf = out.rest;
+        out.events.forEach((ev) => handle(t, ev, body));
       }
-      if (buf.trim()) handle(t, buf, body);
+      readLines(buf + "\n").events.forEach((ev) => handle(t, ev, body));
     } catch (err) {
       if (err.name === "AbortError") { t.stop(); t.turn.remove(); return; }
       t.turn.insertBefore(el("p", { class: "say error", text: /fetch|network/i.test(err.message) ? "I couldn't reach the planner. Check your connection and try again." : err.message }), t.trace);
@@ -458,9 +489,28 @@
     }
   }
 
-  function handle(t, line, body) {
-    if (!line.trim()) return;
-    let e; try { e = JSON.parse(line); } catch { return; }
+  // The writer agent streams its words; they replace the planner's short ones as they arrive.
+  function writeInto(t, e) {
+    if (!t.options || t.shown !== 0 || !e.delta) return;   // only the first plan is written up
+    const card = t.turn.querySelector(".plan");
+    if (!card) return;
+    let node = null;
+    if (e.field === "summary") node = card.querySelector(".plan-summary");
+    else if (e.field === "why") node = [...card.querySelectorAll(".stop-why")].find((n) => n.dataset.why === e.id) || null;
+    if (!node) return;
+    t.written = t.written || new Set();
+    const key = `${e.field}:${e.id || ""}`;
+    if (!t.written.has(key)) { t.written.add(key); node.textContent = ""; node.classList.add("writing"); }
+    node.hidden = false;
+    node.textContent += e.delta;
+  }
+  function applyStoryTo(t, e) {
+    if (!t.options || !t.options.length) return;
+    t.options[0] = applyStory(t.options[0], e);
+    if (t.shown === 0) t.refresh();   // the final words, folded notes and plan B included
+  }
+
+  function handle(t, e, body) {
     if (e.type === "step") step(t, e);
     else if (e.type === "status") t.say(e.text);
     else if (e.type === "plan") { t.stop(); renderPlan(t, e); }
@@ -468,6 +518,8 @@
     else if (e.type === "clarify") { t.stop(); renderClarify(t, e.questions, body); }
     else if (e.type === "leads") renderLeads(t, e.events);
     else if (e.type === "days") renderDays(t, e);
+    else if (e.type === "write") writeInto(t, e);
+    else if (e.type === "story") applyStoryTo(t, e);
     else if (e.type === "error") { t.turn.insertBefore(el("p", { class: "say error", text: e.message }), t.trace); }
   }
 
@@ -485,6 +537,21 @@
       e.currentTarget.setAttribute("aria-pressed", String(on)); occasion = on ? o.toLowerCase() : "";
     } })));
   }
+  // Moods: what kind of day, up to 3. A tap picks, a second tap clears, a fourth pick is held back with a note.
+  function paintMoods(list) {
+    const box = $("moods");
+    if (!list.length) return;
+    box.replaceChildren(...list.map((m) => el("button", { type: "button", class: "chip mood", "data-v": m.id, "aria-pressed": "false",
+      title: m.description, text: m.label, onclick: (e) => {
+        const out = toggleMood(moods, m.id, 3);
+        if (out.refused) { note("Pick up to 3 moods. Tap one to clear it."); return; }
+        moods = out.list;
+        note(""); e.currentTarget.setAttribute("aria-pressed", String(moods.includes(m.id)));
+      } })));
+    box.hidden = false;
+  }
+  fetch("/api/moods").then((r) => r.json()).then((d) => paintMoods(d.moods || [])).catch(() => {});
+
   if (location.hash.startsWith("#p=")) {
     readShared(location.hash).then((e) => {
       app.dataset.state = "chat"; hello.remove();

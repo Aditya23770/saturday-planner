@@ -139,7 +139,18 @@ def _to_candidate(el: dict, currency: str) -> Candidate | None:
         tags=[t for t in (tags.get("cuisine", "").split(";")[:2]) if t], source="OpenStreetMap",
         url=tags.get("website", "")[:200], hours=tags.get("opening_hours", "")[:160],
         step_free={"yes": True, "limited": True, "no": False}.get(tags.get("wheelchair", "")),
+        best_time=default_best_time(cat, name),
     )
+
+
+def default_best_time(category: str, name: str) -> str:
+    """Views and open water are at their best around sunset; a name that says sunrise or sunset decides."""
+    low = name.lower()
+    if "sunrise" in low:
+        return "sunrise"
+    if "sunset" in low or category in ("viewpoint", "lake"):
+        return "sunset"
+    return ""
 
 
 def _score(c: Candidate, centre: tuple[float, float], tag_count: int) -> float:
@@ -261,5 +272,6 @@ def curated_places(city: str, currency: str) -> list[Candidate]:
             cost_pp=row.get("cost", cost), duration_min=row.get("minutes", minutes), indoor=row.get("indoor", indoor),
             crowded=row.get("crowded", False), veg_friendly=row.get("veg"), source="curated list",
             note=row.get("note", ""), tags=row.get("tags", []),
+            speciality=row.get("speciality", ""), best_time=row.get("best_time") or default_best_time(row["category"], row["name"]),
         ))
     return out

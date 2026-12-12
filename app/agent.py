@@ -23,7 +23,9 @@ from app.contracts import PickOut
 from app.llm import LLMClient, LLMError
 from app.schemas import Candidate, Plan, PlanRequest, Preferences
 from app.tools import events as events_tool
-from app.tools import geo, getaways, places, planning, weather
+from app.tools import geo, getaways, places, planning, sun, weather
+from app.tools import moods as mood_tool
+from app.agents import planner as planner_agent, writer as writer_agent
 from app.tools.preferences import PERSONA, REFUSAL, day_label, fmt_money, help_reply, parse_city, understand
 from app.tools.geo import KNOWN_CITIES, canonical_city
 
@@ -102,7 +104,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     geo_task = asyncio.create_task(geo.geocode(early_city, http)) if early_city and req.lat is None else None
 
     # 1. understand + guardrails (model call 1)
-    yield step("understand", "Understanding your request", "running", tool="understand_request")
+    yield step("understand", "Understanding your request", "running", tool="parseUserPreferences")
     t0 = time.perf_counter()
     prefs, questions, how, route = await understand(req, llm, today, settings.app_name, settings.history_window,
                                                     settings.router_max_tokens)
@@ -115,7 +117,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         yield step("understand", "Understanding your request", "done", {
             "refused": "Not something I can help with", "help": "A question about what I do",
             "chat": "Just chatting", "out_of_scope": "Outside what I plan"}.get(kind, "Read"), _ms(t0),
-            "understand_request")
+            "parseUserPreferences")
         text = route.reply
         if route.safety != "ok":
             text = REFUSAL
@@ -132,7 +134,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
               "Read with rules (model not configured)" if llm is None else "Read with rules (model unavailable)")
     if is_edit:
         detail = f"Changing your plan: {route.edit or req.text[:80]}"
-    yield step("understand", "Understanding your request", "done", detail, _ms(t0), "understand_request")
+    yield step("understand", "Understanding your request", "done", detail, _ms(t0), "parseUserPreferences")
     yield {"type": "prefs", "prefs": prefs.model_dump(exclude={"search_queries", "web_pages"})}
     if not questions:
         yield status(route.status, f"Planning {prefs.day_label or 'your day'} in {prefs.city}" if prefs.city
@@ -168,7 +170,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             return
 
     # 2. locate: your position if you shared it and it is in this city, else the city centre
-    yield step("locate", f"Finding {city} on the map", "running", tool="geocode")
+    yield step("locate", f"Finding {city} on the map", "running", tool="geocodeCity")
     t0 = time.perf_counter()
     loc = None
     if req.lat is not None and req.lon is not None:
@@ -187,29 +189,47 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     elif geo_task:
         geo_task.cancel()
     if loc is None:
-        yield step("locate", f"Finding {city} on the map", "failed", f"Could not find {city}.", _ms(t0), "geocode")
+        yield step("locate", f"Finding {city} on the map", "failed", f"Could not find {city}.", _ms(t0), "geocodeCity")
         yield {"type": "clarify", "questions": [{"id": "city", "text": f"I couldn't find {city}. Which city did you mean?",
                                                   "options": list(KNOWN_CITIES)[:5]}]}
         yield {"type": "done", "stats": _stats(started, llm)}
         return
     yield step("locate", f"Finding {city} on the map", "done",
-               "Starting near you" if loc.get("near_you") else f"{loc['lat']:.3f}, {loc['lon']:.3f}", _ms(t0), "geocode")
+               "Starting near you" if loc.get("near_you") else f"{loc['lat']:.3f}, {loc['lon']:.3f}", _ms(t0), "geocodeCity")
 
     day = date.fromisoformat(prefs.date)
+    # a sunrise in the city: start just before it, unless you chose a start time yourself
+    if (not prefs.start_given and not is_edit and prefs.days == 1 and prefs.trip not in ("day_trip", "weekend")
+            and ("sunrise" in req.text.lower() or mood_tool.wants(prefs.moods, "sunrise"))):
+        rise = sun.times(loc["lat"], loc["lon"], day, KNOWN_CITIES.get(city, {}).get("utc_offset"))["sunrise"]
+        if rise:
+            begin = (planning.to_min(rise) - 30) // 15 * 15
+            old = prefs.start_time
+            prefs.start_time = planning.to_hhmm(begin)
+            prefs.assumptions = [a for a in prefs.assumptions if not a.startswith("No start time given")]
+            prefs.assumptions.append(f"Sunrise is at {rise}, so the plan starts at {prefs.start_time} instead of {old}.")
+    long_stay = prefs.days >= 2 and not is_edit
+    trip_total = prefs.budget
+    if long_stay:   # each day is planned against its share of the budget
+        prefs.budget = round(trip_total / prefs.days, 2)
+    stay_days = [day + timedelta(days=i) for i in range(prefs.days)] if long_stay else []
 
     # 3. gather data in parallel: weather, places, events
-    labels = {"weather": (f"Checking the weather for {prefs.day_label}", "get_weather"),
-              "places": ("Finding places on OpenStreetMap", "find_places"),
-              "events": ("Searching events on that day", "search_events")}
+    labels = {"weather": (f"Checking the weather for {prefs.day_label}", "getWeather"),
+              "places": ("Finding places on OpenStreetMap", "getActivityOptions"),
+              "events": ("Searching events on that day", "getEventOptions")}
 
     span = [date.fromisoformat(d) for d in prefs.range]
     if span:
-        labels["weather"] = (f"Checking the weather for {len(span)} days", "get_weather")
-        labels["events"] = ("Searching events across those days", "search_events")
+        labels["weather"] = (f"Checking the weather for {len(span)} days", "getWeather")
+        labels["events"] = ("Searching events across those days", "getEventOptions")
 
     async def get_weather():
         if span:   # one call for the whole span; the chosen day reuses it
             return await weather.range_forecast(loc["lat"], loc["lon"], span[0], span[-1], http)
+        if stay_days and (stay_days[0] - today).days <= 15:   # a longer stay: every day it can see
+            last = min(stay_days[-1], today + timedelta(days=15))
+            return await weather.range_forecast(loc["lat"], loc["lon"], stay_days[0], last, http)
         return await weather.saturday_forecast(loc["lat"], loc["lon"], day, http)
 
     async def get_places():
@@ -282,10 +302,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         prefs.date, prefs.day_label = best["date"], best["label"]
         results["weather"] = forecasts.get(best["date"]) or results.get("weather")
         others = [r for r in rows if r is not best]
-        yield step("compare", f"Comparing {len(span)} days", "done", f"{best['label']} looks best", None, "compare_days")
+        yield step("compare", f"Comparing {len(span)} days", "done", f"{best['label']} looks best", None, "compareDays")
         yield {"type": "days", "days": rows, "picked": best["date"],
                "text": f"{best['label']} looks best: {best['reason'].lower()}."
                        + (f" Next best is {others[0]['label']}." if len(others) == 1 else "")}
+    stay_forecasts: dict = {}
+    if stay_days and isinstance(results.get("weather"), dict) and "hours" not in results["weather"]:
+        stay_forecasts = results["weather"]
+        results["weather"] = stay_forecasts.get(prefs.date)
     wx = weather.summarise(None if isinstance(results.get("weather"), (Exception, type(None))) else results.get("weather"),
                            start_hour, prefs.hours)
     yield {"type": "weather", "weather": wx}
@@ -320,74 +344,42 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
     change = (route.edit or req.text) if is_edit else ""
 
-    # 4. draft (model call 2), check in code, revise with the checker's messages
+    # 4. the planner agent (ReAct over tagged text): it may call getActivityOptions, getFoodOptions,
+    # estimateCost and validatePlan, then hands over a final plan that the code checker holds to every limit.
     plan: Plan | None = None
     data = None
-    want = 1 if is_edit else 3
+    want = 1 if is_edit or long_stay else 3
     if llm is not None:
-        yield step("draft", "Changing the plan" if is_edit else "Drafting the plan", "running", tool="generate_plan")
-        t0 = time.perf_counter()
-        feedback = ""
-        for attempt in range(settings.max_revisions + 1):
-            try:
-                data = await planning.model_draft(llm, prefs, candidates, wx, feedback, data, persona=persona,
-                                                  change=change, on_screen=on_screen,
-                                                  max_tokens=settings.compose_max_tokens, options=want)
-            except LLMError as exc:
-                sid = "draft" if attempt == 0 else f"revise{attempt}"
-                yield step(sid, "Drafting the plan" if attempt == 0 else "Fixing the plan", "fallback",
-                           f"{exc} Switching to the rule-based planner.", _ms(t0), "generate_plan")
-                plan = None
+        deadline = min(started + settings.total_seconds - settings.writer_seconds,
+                       time.perf_counter() + settings.planner_seconds)
+        async for item in planner_agent.run(llm, prefs, candidates, wx, city, persona=persona, change=change,
+                                            on_screen=on_screen, options=want, max_steps=settings.planner_max_steps,
+                                            max_tools=settings.planner_max_tools, deadline=deadline,
+                                            max_tokens=settings.compose_max_tokens,
+                                            label="Changing the plan" if is_edit else "Planning with tools"):
+            if isinstance(item, tuple):
+                result = item[1]
+                if result is not None:
+                    plan, data = result.plan, result.data
                 break
-            picks, unknown = planning.picks_from_model(data, by_id)
-            if attempt == 0:
-                n_opts = len(planning.options_of(data))
-                yield step("draft", "Changing the plan" if is_edit else "Drafting the plan", "done",
-                           f"{len(picks)} stops proposed" + (f", {n_opts} options" if n_opts > 1 else ""),
-                           _ms(t0), "generate_plan")
-                yield status("", "Checking times, costs and opening hours")
-            picks = planning._fit_time(picks, prefs, city) if picks else picks
-            plan = planning.finish(planning.schedule(picks, prefs, city), data)
-            plan.composed_by = "model"
-            yield step(f"check{attempt}", "Checking the plan" if attempt == 0 else "Re-checking the plan", "running",
-                       tool="validate_plan")
-            t1 = time.perf_counter()
-            issues = planning.validate(plan, prefs, by_id, wx)
-            issues += [planning.Issue(code="unknown_place", severity="error",
-                                      message=f"'{u}' is not one of the listed places.") for u in unknown]
-            errors = [i for i in issues if i.severity == "error"]
-            plan.issues = issues
-            if not errors:
-                yield step(f"check{attempt}", "Checking the plan" if attempt == 0 else "Re-checking the plan", "done",
-                           "Within budget, time and your constraints" + (
-                               f" ({len(issues)} note{'s' if len(issues) != 1 else ''})" if issues else ""),
-                           _ms(t1), "validate_plan")
-                break
-            yield step(f"check{attempt}", "Checking the plan" if attempt == 0 else "Re-checking the plan", "failed",
-                       "; ".join(e.message for e in errors[:3]), _ms(t1), "validate_plan")
-            if attempt == settings.max_revisions:
-                plan = None
-                yield step("repair", f"Still not right after {settings.max_revisions} fixes", "fallback",
-                           "Switching to the rule-based planner, which enforces every limit.", None, "generate_plan")
-                break
-            feedback = "\n".join(f"- {e.message}" for e in errors)
-            yield step(f"revise{attempt + 1}", "Fixing the plan", "running", f"Asking the model to fix {len(errors)} "
-                       f"problem{'s' if len(errors) != 1 else ''}", tool="generate_plan")
-            t0 = time.perf_counter()
+            yield item
     else:
         yield step("draft", "Drafting the plan", "skipped", "Model not configured; using the rule-based planner",
-                   tool="generate_plan")
+                   tool="generateFinalPlan")
 
     if plan is None:
         t0 = time.perf_counter()
-        yield step("rules", "Building the plan with rules", "running", tool="generate_plan (rules)")
+        yield step("rules", "Building the plan with rules", "running", tool="generateFinalPlan (rules)")
         plan = planning.rule_plan(prefs, candidates, wx, city)
         plan.issues = planning.validate(plan, prefs, by_id, wx)
         errors = [i for i in plan.issues if i.severity == "error"]
         yield step("rules", "Building the plan with rules", "done" if not errors else "failed",
                    "Within budget, time and your constraints" if not errors else
-                   "; ".join(e.message for e in errors[:2]), _ms(t0), "generate_plan (rules)")
+                   "; ".join(e.message for e in errors[:2]), _ms(t0), "generateFinalPlan (rules)")
 
+    # each place at the time it is known for: a viewpoint near sunset, and what every stop is famous for
+    sun_times = sun.times(loc["lat"], loc["lon"], date.fromisoformat(prefs.date), KNOWN_CITIES.get(city, {}).get("utc_offset"))
+    plan = planning.time_specials(plan, prefs, city, sun_times, by_id, wx)
     if not plan.tradeoffs:
         plan.tradeoffs = _rule_tradeoffs(prefs, plan, wx)
     if not plan.backup:
@@ -407,22 +399,46 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         plan.tradeoffs.append("No place data could be reached, so these are general ideas rather than named places.")
     plan.sources = sources
     options = [plan]
-    if not is_edit:
+    if long_stay:
+        plan.extra_days = _more_days(plan, prefs, candidates, by_id, stay_forecasts, stay_days, city, loc)
+        plan.label = f"{1 + len(plan.extra_days)} days in {city}"
+        plan.title = f"Day 1: {plan.title}" if plan.title and not plan.title.startswith("Day 1") else plan.title
+        if len(plan.extra_days) + 1 < prefs.days:
+            prefs.assumptions.append(f"I found enough different places for {1 + len(plan.extra_days)} days, so the "
+                                     f"rest are yours to fill; ask me for ideas for any day.")
+        if stay_days and (stay_days[0] - today).days > 15:
+            prefs.assumptions.append("The forecast only reaches 16 days ahead, so check the weather closer to the trip.")
+    elif not is_edit:
         options += _more_options(plan, data, prefs, candidates, by_id, wx, city)
         for extra in options[1:]:
             extra.weather_note, extra.day_label, extra.sources = plan.weather_note, plan.day_label, sources
             extra.tradeoffs = extra.tradeoffs or _rule_tradeoffs(prefs, extra, wx)
             extra.backup = extra.backup or planning.backup_text(extra, prefs, candidates, wx, city)
+        options = [options[0]] + [planning.time_specials(o, prefs, city, sun_times, by_id, wx) for o in options[1:]]
         if len(options) > 1 and not plan.label:
             plan.label = "Best fit"
     for option in options:   # what Swap offers on each stop; re-timed later with no model call
         planning.attach_alternatives(option, candidates, prefs, wx, city)
+    total = trip_total if long_stay else prefs.budget
     yield {"type": "plan", "plan": plan.model_dump(), "options": [o.model_dump() for o in options],
            "assumptions": prefs.assumptions,
            "prefs": prefs.model_dump(exclude={"search_queries", "web_pages", "assumptions"}) | {"assumptions": prefs.assumptions},
-           "budget": prefs.budget, "currency": prefs.currency, "hours": prefs.hours,
-           "budget_text": fmt_money(prefs.budget, prefs.currency), "edited": is_edit,
+           "budget": total, "currency": prefs.currency, "hours": prefs.hours, "days": 1 + len(plan.extra_days) if long_stay else 1,
+           "budget_text": fmt_money(total, prefs.currency) + (f" across {prefs.days} days" if long_stay else ""),
+           "edited": is_edit,
            "note": route.left_out if route.scope == "partial" else ""}
+
+    # 5. the writer agent (generateFinalPlan): explains the checked plan, streamed onto the page
+    left = started + settings.total_seconds - time.perf_counter()
+    if llm is not None and plan.composed_by == "model" and plan.stops and settings.writer_seconds > 0 \
+            and left > settings.writer_seconds / 2:
+        async for item in writer_agent.run(llm, prefs, plan, wx, req.text, deadline=time.perf_counter() + min(
+                left, settings.writer_seconds), max_tokens=settings.writer_max_tokens):
+            if isinstance(item, tuple):
+                if item[1] is not None:
+                    yield {"type": "story", **item[1].model_dump()}
+                break
+            yield item
     yield {"type": "done", "stats": _stats(started, llm)}
 
 
@@ -484,12 +500,12 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
     weekend = prefs.trip == "weekend"
     what = "a weekend away" if weekend else "a day trip"
     yield step("getaways", f"Looking at {'weekend getaways' if weekend else 'day trips'} from {city}", "running",
-               tool="find_getaways")
+               tool="getTripOptions")
     t0 = time.perf_counter()
     dests = getaways.fitting(city, prefs)
     if not dests:
         yield step("getaways", f"Looking at getaways from {city}", "done",
-                   "Nothing within reach fits your time and budget", _ms(t0), "find_getaways")
+                   "Nothing within reach fits your time and budget", _ms(t0), "getTripOptions")
         prefs.assumptions.append(f"No {what} from {city} fits {fmt_money(prefs.budget, prefs.currency)} and "
                                  f"{prefs.hours:g} hours once travel is counted, so this plan stays in {city}.")
         prefs.trip = "city"
@@ -515,10 +531,21 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
         except LLMError:
             pass
     names = ", ".join(d["name"] for d in chosen)
-    yield step("getaways", f"Looking at getaways from {city}", "done", f"Comparing {names}", _ms(t0), "find_getaways")
+    yield step("getaways", f"Looking at getaways from {city}", "done", f"Comparing {names}", _ms(t0), "getTripOptions")
     yield status(line, f"Checking the weather and what to do in {chosen[0]['name']}")
 
     day = date.fromisoformat(prefs.date)
+
+    offset = KNOWN_CITIES.get(city, {}).get("utc_offset")
+
+    def sunrise_first(d: dict, cands: list[Candidate]) -> tuple[Candidate | None, dict]:
+        """A destination known for sunrise gets a sunrise start, worked back from home, unless the person set
+        their own start time. On a weekend the sunrise is the second morning, when you're already there."""
+        spot = getaways.sunrise_spot(cands)
+        times = sun.times(d["lat"], d["lon"], day + timedelta(days=1) if weekend else day, offset)
+        if spot is None or prefs.start_given or not times.get("sunrise"):
+            return None, times
+        return spot, times
 
     async def gather(d: dict):
         fc, found = await asyncio.gather(
@@ -527,16 +554,21 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
                               5000, settings.places_timeout_s),
             return_exceptions=True)
         start = _add_min(prefs.start_time, d["drive_h"] * 60)
+        early, _ = sunrise_first(d, getaways.candidates(d, prefs.currency))
+        if early is not None and not weekend:   # be at the spot just before first light
+            arrive = planning.sunrise_start(sun.times(d["lat"], d["lon"], day, offset), early)
+            if planning.to_min(arrive) - int(d["drive_h"] * 60) >= 3 * 60:   # never ask anyone to leave before 3 AM
+                start = arrive
         on_site = prefs.hours - (d["drive_h"] if weekend else 2 * d["drive_h"])
         wx = weather.summarise(None if isinstance(fc, Exception) else fc, int(start[:2]), on_site)
         extra = [c for c in found if c.kind == "food"][:4] if isinstance(found, list) else []
         return d, wx, planning.drop_avoided(getaways.candidates(d, prefs.currency) + extra, avoid or []), start, on_site
 
-    yield step("trip_data", "Checking weather and places at each", "running", tool="get_weather, find_places")
+    yield step("trip_data", "Checking weather and places at each", "running", tool="getWeather, getActivityOptions")
     t0 = time.perf_counter()
     gathered = await asyncio.gather(*(gather(d) for d in chosen))
     yield step("trip_data", "Checking weather and places at each", "done", f"{len(gathered)} places checked",
-               _ms(t0), "get_weather, find_places")
+               _ms(t0), "getWeather, getActivityOptions")
     yield status("", "Planning each option and checking the costs")
 
     async def build(d: dict, wx: dict, cands: list[Candidate], start: str, on_site: float) -> Plan | None:
@@ -544,6 +576,10 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
         sub.budget = prefs.budget - d["travel"] - d["stay_cost"]
         sub.hours, sub.start_time = max(2.0, on_site), start
         by_id = {c.id: c for c in cands}
+        early, times = sunrise_first(d, cands)
+        sunrise_now = early is not None and not weekend and start != _add_min(prefs.start_time, d["drive_h"] * 60)
+        if early is not None and weekend:   # keep the sunrise for the second morning
+            cands = [c for c in cands if c.id != early.id]
         plan = None
         if llm is not None:
             try:
@@ -565,8 +601,23 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
             plan.summary = why.get(d["id"]) or f"{d['name']} is about {d['drive_h']:g} hours away, with time for the best of it."
         if not plan.stops:
             return None
+        if sunrise_now:   # the sunrise spot goes first, at first light
+            order = [s for s in plan.stops if s.candidate_id == early.id] + [s for s in plan.stops if s.candidate_id != early.id]
+            if order[0].candidate_id != early.id:
+                spot_stop = planning.schedule([(early, early.duration_min, "")], sub, d["name"]).stops[0]
+                order = [spot_stop] + order
+            plan = planning._replan(plan, order, sub, d["name"])
+            while plan.total_minutes > sub.hours * 60 and len(plan.stops) > 2:
+                plan = planning._replan(plan, plan.stops[:-1], sub, d["name"])
+            plan.issues = planning.validate(plan, sub, {**by_id, early.id: early}, wx)
+        plan = planning.time_specials(plan, sub, d["name"], times if not weekend else sun.times(d["lat"], d["lon"], day, offset),
+                                      {**by_id, **({early.id: early} if early else {})}, wx)
         plan.label = d["name"]
-        plan.trip = getaways.trip_info(d, prefs.start_time, prefs.hours)
+        leave = _add_min(sub.start_time, -int(d["drive_h"] * 60)) if sunrise_now else prefs.start_time
+        plan.trip = getaways.trip_info(d, leave, prefs.hours)
+        if sunrise_now:
+            plan.trip.note = (f"{d['name']} is known for its sunrise ({times['sunrise']} that day), so this plan has "
+                              f"you leave at {leave} and reach {early.name} by {sub.start_time}.")
         plan.weather_note, plan.day_label = wx["text"], prefs.day_label
         plan.tradeoffs = plan.tradeoffs or _rule_tradeoffs(sub, plan, wx)
         plan.backup = plan.backup or planning.backup_text(plan, sub, cands, wx, d["name"])
@@ -577,7 +628,19 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
             day2.day_label = (day + timedelta(days=1)).strftime("%A %-d %b")
             day2.start_time, day2.hours = "09:00", max(2.5, prefs.hours - d["drive_h"] - 1)
             day2.budget = max(0.0, sub.budget - plan.total_cost)
-            second = planning.rule_plan(day2, cands, wx, d["name"], exclude={s.candidate_id for s in plan.stops})
+            pool = cands + ([early] if early is not None else [])
+            if early is not None:   # day two starts at first light at the sunrise spot
+                day2.start_time = planning.sunrise_start(times, early)
+                day2.hours = max(2.5, prefs.hours - d["drive_h"] - 1 + (9 * 60 - planning.to_min(day2.start_time)) / 60)
+            second = planning.rule_plan(day2, pool, wx, d["name"], exclude={s.candidate_id for s in plan.stops})
+            if early is not None and second.stops and second.stops[0].candidate_id != early.id:
+                order = [s for s in second.stops if s.candidate_id == early.id] or \
+                    planning.schedule([(early, early.duration_min, "")], day2, d["name"]).stops
+                second = planning._replan(second, order + [s for s in second.stops if s.candidate_id != early.id], day2, d["name"])
+                while second.total_minutes > day2.hours * 60 and len(second.stops) > 2:
+                    second = planning._replan(second, second.stops[:-1], day2, d["name"])
+            if early is not None:
+                second = planning.time_specials(second, day2, d["name"], times, {c.id: c for c in pool}, wx)
             if second.stops and second.total_cost <= day2.budget:
                 second.title = f"{day2.day_label.split(' ')[0]} in {d['name']}, then home"
                 second.day_label = day2.day_label
@@ -598,6 +661,36 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
            "budget": prefs.budget, "currency": prefs.currency, "hours": prefs.hours,
            "budget_text": fmt_money(prefs.budget, prefs.currency), "edited": False,
            "note": route.left_out if route.scope == "partial" else ""}
+
+
+def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_id: dict[str, Candidate],
+               forecasts: dict, days: list[date], city: str, loc: dict) -> list[Plan]:
+    """Days 2 to N of a longer stay, each with places not used on an earlier day, its own forecast and its own
+    sunrise and sunset. Stops when the places run out rather than repeating them."""
+    used = {s.candidate_id for s in first.stops}
+    out: list[Plan] = []
+    offset = KNOWN_CITIES.get(city, {}).get("utc_offset")
+    for i, d in enumerate(days[1:], start=2):
+        dp = prefs.model_copy(deep=True)
+        dp.date, dp.day_label = d.isoformat(), d.strftime("%A %-d %b")
+        wx = weather.summarise(forecasts.get(d.isoformat()), int(dp.start_time[:2]), dp.hours)
+        plan = planning.rule_plan(dp, candidates, wx, city, exclude=used)
+        if len(plan.stops) < 2:   # repeat a good meal before giving up on a day
+            food_ids = {c.id for c in candidates if c.kind == "food"}
+            plan = planning.rule_plan(dp, candidates, wx, city, exclude=used - food_ids)
+        # an interest the earlier days already covered may have nothing new left; that is fine on a later day
+        if len(plan.stops) < 2 or any(x.severity == "error" and x.code != "missing_interest"
+                                      for x in planning.validate(plan, dp, by_id, wx)):
+            break
+        plan = planning.time_specials(plan, dp, city, sun.times(loc["lat"], loc["lon"], d, offset), by_id, wx)
+        plan.issues = planning.validate(plan, dp, by_id, wx)
+        used |= {s.candidate_id for s in plan.stops}
+        plan.title = f"Day {i}: {plan.stops[0].title} and {plan.stops[-1].title}" if len(plan.stops) > 1 else f"Day {i}"
+        plan.day_label = dp.day_label
+        plan.weather_note = wx["text"] if wx.get("known") else ""
+        plan.summary = " then ".join(s.title for s in plan.stops)[:300] + "."
+        out.append(plan)
+    return out
 
 
 def _rule_tradeoffs(prefs: Preferences, plan: Plan, wx: dict) -> list[str]:

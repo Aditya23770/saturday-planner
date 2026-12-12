@@ -25,6 +25,7 @@ class PlanRequest(BaseModel):
     history: list["Turn"] = Field(default_factory=list, max_length=6)  # the last few turns, newest last
     previous: "PreviousPlan | None" = None       # the plan on screen, for follow-up edits
     avoid: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=30)  # "not for me" places
+    moods: list[Annotated[str, Field(max_length=30)]] = Field(default_factory=list, max_length=4)  # mood chips tapped
 
     @field_validator("interests", "constraints")
     @classmethod
@@ -73,6 +74,9 @@ class Preferences(BaseModel):
     people: int = 1              # how many are going; the budget is the total for all of them
     kids: bool = False           # children are coming
     trip: str = ""               # "", "city", "day_trip" or "weekend"
+    days: int = 1                # 1 for a day out; up to 14 for a longer stay, planned day by day
+    moods: list[str] = Field(default_factory=list)   # ids from app/data/moods.json: "sunrise_views", "slow_reset"
+    start_given: bool = False    # the person chose the start time, so it is never moved for a sunrise
 
 
 class Question(BaseModel):
@@ -102,6 +106,9 @@ class Candidate(BaseModel):
     note: str = ""
     hours: str = ""          # OpenStreetMap opening_hours, as tagged
     step_free: bool | None = None   # from the map's wheelchair tag: yes or limited, no, or unknown
+    speciality: str = ""     # what the place is known for: "Sunrise above the clouds"
+    best_time: Literal["", "sunrise", "morning", "afternoon", "sunset", "evening", "night"] = ""
+    opens: str = ""          # HH:MM the gates open, when it matters for an early start
 
 
 class Stop(BaseModel):
@@ -120,6 +127,8 @@ class Stop(BaseModel):
     map_url: str = ""
     source: str = ""
     url: str = ""
+    speciality: str = ""     # what it's known for, shown with the stop
+    timing_note: str = ""    # "Timed for sunrise at 6:36", or why the best time didn't fit
     place: "Candidate | None" = None      # the place's own data, so a swap can be re-timed without memory
     alternatives: list["Candidate"] = Field(default_factory=list, max_length=3)   # what Swap offers
 

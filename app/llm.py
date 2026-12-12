@@ -29,6 +29,14 @@ class BadJSON(LLMError):
     """The model answered, but not with a JSON object. Worth one more try."""
 
 
+class _NoStream(Exception):
+    """The provider answered without streaming. `raw` holds that answer, if any."""
+
+    def __init__(self, raw: bytes = b"") -> None:
+        super().__init__("no stream")
+        self.raw = raw
+
+
 class ContractError(LLMError):
     """The model's answer still broke its contract after the retries."""
 
@@ -146,6 +154,107 @@ class LLMClient:
                            + (f"\nYour last answer: {sent}" if sent else "")
                            + "\nReturn the full JSON object again, fixed, matching the schema exactly.")
         raise ContractError(f"The model's answer broke its contract ({problem}).")
+
+    def _record(self, usage: dict, ms: int, label: str) -> None:
+        details = usage.get("prompt_tokens_details") or {}
+        self.usage.calls += 1
+        self.usage.input_tokens += int(usage.get("prompt_tokens") or 0)
+        self.usage.output_tokens += int(usage.get("completion_tokens") or 0)
+        self.usage.cached_tokens += int(details.get("cached_tokens") or usage.get("cached_tokens") or 0)
+        self.usage.ms += ms
+        self.usage.per_call.append({"label": label, "ms": ms,
+                                    "in": usage.get("prompt_tokens"), "out": usage.get("completion_tokens")})
+
+    async def chat_text(self, messages: list[dict], max_tokens: int = 700, temperature: float = 0.3,
+                        label: str = "") -> str:
+        """A multi-turn call that returns plain text. Used by the planner agent, whose turns are tagged text
+        (a tool call or a final answer) rather than one JSON object. Thinking tags are removed."""
+        body = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
+                "reasoning_effort": "low"}
+        started = time.perf_counter()
+        try:
+            response = await self._http.post("/chat/completions", json=body)
+            if response.status_code == 400:
+                body.pop("reasoning_effort", None)
+                response = await self._http.post("/chat/completions", json=body)
+        except httpx.HTTPError as exc:
+            raise LLMError(f"Model could not be reached ({exc.__class__.__name__}).") from exc
+        ms = int((time.perf_counter() - started) * 1000)
+        if response.status_code == 429:
+            raise LLMError("The model is rate limited right now.")
+        if response.status_code >= 400:
+            raise LLMError(f"Model returned HTTP {response.status_code}.")
+        try:
+            from app.contracts import ChatResponse
+            envelope = ChatResponse.model_validate(response.json())
+            content = envelope.choices[0].message.get("content") or ""
+        except (ValueError, ValidationError) as exc:
+            raise LLMError("Model reply was malformed.") from exc
+        self._record(envelope.usage.model_dump(exclude_none=True) if envelope.usage else {}, ms, label)
+        return _THINK.sub("", content).strip()
+
+    async def stream_text(self, messages: list[dict], max_tokens: int = 700, temperature: float = 0.5,
+                          label: str = ""):
+        """Yield the reply as it is written (server-sent events). If the provider will not stream, the whole
+        reply comes back as one piece, so callers handle both the same way."""
+        body = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
+                "reasoning_effort": "low", "stream": True, "stream_options": {"include_usage": True}}
+        started = time.perf_counter()
+        usage: dict = {}
+        in_think = False
+        try:
+            async with self._http.stream("POST", "/chat/completions", json=body) as response:
+                if response.status_code == 400:
+                    await response.aread()
+                    raise _NoStream()
+                if response.status_code == 429:
+                    raise LLMError("The model is rate limited right now.")
+                if response.status_code >= 400:
+                    raise LLMError(f"Model returned HTTP {response.status_code}.")
+                if "text/event-stream" not in response.headers.get("content-type", ""):
+                    raise _NoStream(await response.aread())
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    usage = chunk.get("usage") or usage
+                    for choice in chunk.get("choices") or []:
+                        piece = (choice.get("delta") or {}).get("content") or ""
+                        # a reasoning model may think out loud first: drop anything inside <think>...</think>
+                        if "<think>" in piece:
+                            in_think, piece = True, piece.split("<think>")[0]
+                        if in_think:
+                            if "</think>" in piece:
+                                in_think, piece = False, piece.split("</think>", 1)[1]
+                            else:
+                                continue
+                        if piece:
+                            yield piece
+        except _NoStream as ns:
+            text = ""
+            if ns.raw:
+                try:
+                    text = json.loads(ns.raw)["choices"][0]["message"]["content"] or ""
+                except (ValueError, KeyError, IndexError, TypeError):
+                    text = ""
+            if not text:
+                body.pop("stream", None)
+                body.pop("stream_options", None)
+                text = await self.chat_text(body["messages"], max_tokens, temperature, label)
+                yield text
+                return
+            self._record({}, int((time.perf_counter() - started) * 1000), label)
+            yield _THINK.sub("", text).strip()
+            return
+        except httpx.HTTPError as exc:
+            raise LLMError(f"Model could not be reached ({exc.__class__.__name__}).") from exc
+        self._record(usage, int((time.perf_counter() - started) * 1000), label)
 
     async def aclose(self) -> None:
         await self._http.aclose()

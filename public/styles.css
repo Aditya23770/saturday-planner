@@ -239,3 +239,22 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
 .say.warn { color: var(--warn, #9a6100); }
 .hidden-places { margin-top: 12px; }
 @media (prefers-reduced-motion: reduce) { .stop-body.busy { transition: none; } }
+
+.clarify .hint { margin: 2px 0 0; font-size: 13px; color: var(--warn, #9a4b00); }
+.clarify input[aria-invalid="true"] { border-color: var(--warn, #9a4b00); }
+.clarify.sent { opacity: .75; }
+.clarify .primary[disabled] { opacity: .5; cursor: not-allowed; }
+
+/* moods: one scrolling row above the message box */
+.moods { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 8px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.moods::-webkit-scrollbar { display: none; }
+.moods .chip { flex: 0 0 auto; white-space: nowrap; }
+/* what a stop is known for, and when it is best */
+.stop-known { margin: 4px 0 0; font-size: .92rem; }
+.stop-known strong { font-weight: 600; }
+.stop-when { margin: 2px 0 0; font-size: .88rem; color: var(--accent-ink, inherit); background: var(--sky-morning, transparent); display: inline-block; padding: 1px 8px; border-radius: 999px; }
+
+/* the writer agent's words arrive a few at a time */
+.writing { animation: ink 1.2s ease-out; }
+@keyframes ink { from { opacity: .55; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .writing { animation: none; } }

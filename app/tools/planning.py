@@ -309,7 +309,7 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
         return rule_plan(prefs, candidates, weather, city, exclude | shut)
     plan.composed_by = "rules"
     day = prefs.day_label.split(", ")[-1].split(" ")[0] if prefs.day_label else "day"
-    plan.title = f"A {('calm' if prefs.energy == 'low' else 'easy')} {day} in {city}"
+    plan.title = f"{'A calm' if prefs.energy == 'low' else 'An easy'} {day} in {city}"
     plan.summary = "Built from nearby places that match what you asked for, with times and costs worked out."
     return plan
 
@@ -523,4 +523,71 @@ def reschedule(prefs: Preferences, places: list[tuple[Candidate, int, str]], cit
     for stop, alts in zip(plan.stops, alternatives or []):
         stop.alternatives = [a for a in alts if a.id not in known][:3]
     plan.composed_by = "rules"
+    return plan
+
+
+# ---------- what a place is known for, and when ----------
+
+BEST_TIME_WORDS = {"sunrise": "sunrise", "sunset": "sunset", "morning": "the morning", "afternoon": "the afternoon",
+                   "evening": "the evening", "night": "the night"}
+
+
+def _replan(plan: Plan, order: list[Stop], prefs: Preferences, city: str) -> Plan:
+    """The same stops in a new order or from a new start, re-timed; the plan's words and checks carry over."""
+    picks = [(s.place, max(10, to_min(s.end) - to_min(s.start)), s.why) for s in order if s.place is not None]
+    fresh = schedule(picks, prefs, city)
+    for new, old in zip(fresh.stops, order):
+        new.alternatives, new.speciality, new.timing_note = old.alternatives, old.speciality, old.timing_note
+    return plan.model_copy(update={"stops": fresh.stops, "total_cost": fresh.total_cost,
+                                   "total_minutes": fresh.total_minutes})
+
+
+def sunrise_start(sun: dict, spot: Candidate, before: int = 20) -> str:
+    """When to be at a sunrise spot: a little before sunrise, never before the gates open."""
+    arrive = to_min(sun["sunrise"]) - before
+    if spot.opens:
+        arrive = max(arrive, to_min(spot.opens))
+    return to_hhmm(arrive)
+
+
+def time_specials(plan: Plan, prefs: Preferences, city: str, sun: dict, by_id: dict[str, Candidate],
+                  weather: dict) -> Plan:
+    """Put each place at the time it is known for. A sunset stop moves to the slot nearest sunset when the
+    day covers it; otherwise the stop says when it is best. Every stop shows what it is known for."""
+    if not plan.stops:
+        return plan
+    for s in plan.stops:
+        if s.place is not None and s.place.speciality and not s.speciality:
+            s.speciality = s.place.speciality
+    sunset = to_min(sun["sunset"]) if sun.get("sunset") else None
+    target_idx = next((i for i, s in enumerate(plan.stops) if s.place is not None and s.place.best_time == "sunset"), None)
+    if sunset is not None and target_idx is not None and len(plan.stops) > 1:
+        begin, end = to_min(plan.stops[0].start), to_min(plan.stops[-1].end)
+        want = sunset - 40
+        if begin - 30 <= want <= end:
+            best, best_gap = plan, abs(to_min(plan.stops[target_idx].start) - want)
+            stop = plan.stops[target_idx]
+            rest = [s for i, s in enumerate(plan.stops) if i != target_idx]
+            for pos in range(len(plan.stops)):
+                order = rest[:pos] + [stop] + rest[pos:]
+                trial = _replan(plan, order, prefs, city)
+                errors = [i for i in validate(trial, prefs, by_id, weather) if i.severity == "error"]
+                gap = abs(to_min(trial.stops[pos].start) - want)
+                if not errors and gap < best_gap:
+                    best, best_gap = trial, gap
+            plan = best
+    for s in plan.stops:
+        when = s.place.best_time if s.place is not None else ""
+        start, end = to_min(s.start), to_min(s.end)
+        if when == "sunset" and sunset is not None:
+            s.timing_note = (f"Timed for sunset at {to_hhmm(sunset)}." if start <= sunset + 10 and end >= sunset - 30
+                             else f"Best around sunset, which is at {to_hhmm(sunset)} that day.")
+        elif when == "sunrise" and sun.get("sunrise"):
+            rise = to_min(sun["sunrise"])
+            s.timing_note = (f"Timed for sunrise at {sun['sunrise']}." if start <= rise <= end + 10
+                             else f"Best at sunrise ({sun['sunrise']} that day), worth an early start another time.")
+        elif when == "morning" and start >= 11 * 60:
+            s.timing_note = "Best earlier in the morning."
+        elif when == "evening" and end <= 17 * 60:
+            s.timing_note = "Best in the evening."
     return plan

@@ -79,30 +79,59 @@ class World:
 
 
 class FakeLLM:
-    """Plays the model. `replies` are dicts returned in order for compose calls."""
+    """Plays the model. `parse` answers the extractor (parseUserPreferences); `replies` answer the planner in
+    order (a dict is sent as bare JSON, which counts as a final plan; a str is sent as is, so a test can play
+    tagged tool calls); `writer` is the writer agent's tagged text (None writes a default for each stop, False
+    makes the writer fail). Streamed requests get server-sent events."""
 
-    def __init__(self, parse=None, replies=None, fail=False):
+    def __init__(self, parse=None, replies=None, fail=False, writer=None, stream=True):
         self.parse = parse or {}
         self.replies = list(replies or [])
         self.fail = fail
+        self.writer = writer
+        self.stream = stream
         self.seen: list[str] = []
         self.systems: list[str] = []
+        self.bodies: list[dict] = []
+        self.planner_seen: list[str] = []   # the last message of each planner turn
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
+        self.bodies.append(body)
         system = body["messages"][0]["content"]
-        self.seen.append(body["messages"][1]["content"])
+        self.seen.append(body["messages"][-1]["content"])
         self.systems.append(system)
         if self.fail:
             return httpx.Response(503)
-        if "Read the latest user message" in system:
+        if "You are the writer agent" in system:
+            if self.writer is False:
+                return httpx.Response(503)
+            text = self.writer if isinstance(self.writer, str) else self.default_writer(body["messages"][-1]["content"])
+            if body.get("stream") and self.stream:
+                chunks = [text[i:i + 7] for i in range(0, len(text), 7)]
+                sse = "".join(f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n\n" for c in chunks)
+                sse += "data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 80, "completion_tokens": 40}})
+                sse += "\n\ndata: [DONE]\n\n"
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode())
+            content = text
+        elif "Read the latest user message" in system:
             # a list of router answers plays them in order (the last one repeats)
             parse = (self.parse.pop(0) if len(self.parse) > 1 else self.parse[0]) if isinstance(self.parse, list) else self.parse
             content = json.dumps(parse)
         else:
-            content = json.dumps(self.replies.pop(0) if self.replies else {"stops": []})
+            self.planner_seen.append(body["messages"][-1]["content"])
+            reply = self.replies.pop(0) if self.replies else {"stops": []}
+            content = reply if isinstance(reply, str) else json.dumps(reply)
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}],
                                          "usage": {"prompt_tokens": 100, "completion_tokens": 50}})
+
+    @staticmethod
+    def default_writer(context: str) -> str:
+        import re
+        ids = re.findall(r"^- \[([^\]]+)\]", context, re.M)
+        return ("<summary>A slow, easy day that suits how you feel.</summary>"
+                + "".join(f'<why id="{i}">This one fits you well.</why>' for i in ids)
+                + "<tradeoffs>I kept it short.\nI chose quiet over famous.</tradeoffs><backup>Head indoors if it rains.</backup>")
 
 
 @pytest.fixture

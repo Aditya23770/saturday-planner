@@ -66,6 +66,11 @@ def fitting(city: str, prefs: Preferences) -> list[dict]:
         if spend_left < 0:
             continue
         overlap = len(set(d.get("best_for", [])) & set(prefs.interests))
+        if prefs.moods:   # the kind of day asked for: hills for nature, a beach for the sea, sunrise points
+            from app.tools import moods
+            overlap += 1.5 * (d["kind"] in moods.getaway_kinds(prefs.moods))
+            if moods.wants(prefs.moods, "sunrise") and any(s.get("best_time") == "sunrise" for s in d["spots"]):
+                overlap += 1.5
         if prefs.kids and d["kind"] == "wildlife":
             overlap += 1
         score = overlap * 2 - d["drive_h"] * (0.8 if nights else 1.2) + min(spend_left / max(prefs.budget, 1), 1)
@@ -81,8 +86,13 @@ def candidates(dest: dict, currency: str) -> list[Candidate]:
             lat=dest["lat"] + 0.006 * (i % 3), lon=dest["lon"] + 0.006 * (i // 3), area=dest["name"],
             cost_pp=s["cost"], duration_min=s["minutes"], indoor=s.get("indoor", False),
             veg_friendly=True if s["category"] == "veg_restaurant" else None, source="hand-picked",
-            note="Typical price; check before you go."))
+            note="Typical price; check before you go.", speciality=s.get("speciality", ""),
+            best_time=s.get("best_time", ""), opens=s.get("opens", "")))
     return out
+
+
+def sunrise_spot(cands: list[Candidate]) -> Candidate | None:
+    return next((c for c in cands if c.best_time == "sunrise"), None)
 
 
 def trip_info(dest: dict, start: str, hours: float) -> TripInfo:

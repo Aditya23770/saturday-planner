@@ -38,7 +38,7 @@ def test_brief_example_with_model(settings, world):
     assert plan["total_cost"] <= 2000
     assert plan["total_minutes"] <= 240
     assert not [i for i in plan["issues"] if i["severity"] == "error"]
-    assert events[-1]["type"] == "done" and events[-1]["stats"]["llm_calls"] == 2
+    assert events[-1]["type"] == "done" and events[-1]["stats"]["llm_calls"] == 3   # extractor, planner, writer
     # the trace names at least three tools
     tools = {e["tool"] for e in events if e["type"] == "step" and e["tool"]}
     assert len(tools) >= 4
@@ -55,7 +55,7 @@ def test_checker_sends_problems_back_and_model_fixes(settings, world):
     plan = final_plan(events)["plan"]
     assert [s["candidate_id"] for s in plan["stops"]] == ["osm-n1", "osm-n7", "osm-w5"]
     assert any(e["type"] == "step" and e["id"] == "check0" and e["status"] == "failed" for e in events)
-    assert "not vegetarian" in fake.seen[-1] and "crowded" in fake.seen[-1]
+    assert "not vegetarian" in fake.planner_seen[-1] and "crowded" in fake.planner_seen[-1]
 
 
 def test_model_down_falls_back_to_rules(settings, world):
