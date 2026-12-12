@@ -42,6 +42,32 @@ async def health() -> dict:
             "tavily" if settings.search_api_key else "keyless"}
 
 
+@app.get("/api/diag")
+async def diag(request: Request) -> dict:
+    """Runs each data tool once for Bangalore and reports what answered. No secrets in the output."""
+    from app.tools import events, places, weather
+    settings = load_settings()
+    ip = (request.headers.get("x-forwarded-for") or "?").split(",")[0].strip()
+    if _limited("diag:" + ip, 3):
+        return {"error": "rate limited"}
+    out: dict = {}
+    async with httpx.AsyncClient(follow_redirects=True) as http:
+        async def probe(name, coro):
+            t = time.perf_counter()
+            try:
+                value = await coro
+                out[name] = {"ok": True, "ms": int((time.perf_counter() - t) * 1000), "n": len(value[0] if isinstance(value, tuple) else value.get("hours", []) if isinstance(value, dict) else value)}
+            except Exception as exc:  # report, don't raise
+                detail = getattr(getattr(exc, "response", None), "text", "")[:300]
+                out[name] = {"ok": False, "ms": int((time.perf_counter() - t) * 1000), "error": repr(exc)[:300], "body": detail}
+        day = weather.plan_date(5.5)
+        await probe("weather", weather.saturday_forecast(12.9716, 77.5946, day, http))
+        await probe("overpass", places.osm_places(12.9716, 77.5946, ["walks", "music"], True, "INR", http))
+        await probe("events", events.search_events("Bangalore", ["music"], day.isoformat(), "INR", [],
+                                                   settings.firecrawl_api_key, settings.search_api_key, http))
+    return out
+
+
 @app.post("/api/plan")
 async def plan(req: PlanRequest, request: Request):
     settings = load_settings()

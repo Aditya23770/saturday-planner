@@ -133,7 +133,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             fallback = {"weather": "Forecast unavailable; the plan keeps an indoor backup.",
                         "places": "OpenStreetMap did not answer in time; using a fallback list.",
                         "events": "Event search unavailable; planning with mapped places only."}[key]
-            yield step(key, label, "fallback", fallback, ms, tool)
+            yield step(key, label, "fallback", f"{fallback} ({reason(value)})", ms, tool)
         else:
             if key == "weather":
                 detail = f"Forecast for {value['date']} loaded"
@@ -256,6 +256,17 @@ def _rule_tradeoffs(prefs: Preferences, plan: Plan, wx: dict) -> list[str]:
     if left > 0:
         out.append(f"Leaves about {fmt_money(left, prefs.currency)} of the budget spare for extras or a ride home.")
     return out[:3]
+
+
+def reason(exc: Exception) -> str:
+    """A short, safe description of why a tool failed, for the trace."""
+    if isinstance(exc, httpx.TimeoutException) or isinstance(exc, asyncio.TimeoutError):
+        return "timed out"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.HTTPError):
+        return "could not connect"
+    return exc.__class__.__name__
 
 
 async def _named(key: str, fn) -> tuple[str, object]:
