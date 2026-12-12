@@ -1,0 +1,11 @@
+[project]
+name = "saturday-planner"
+version = "0.1.0"
+description = "An agent that plans a realistic Saturday from your city, budget, time, mood and constraints."
+requires-python = ">=3.11"
+
+[tool.vercel]
+entrypoint = "app.main:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

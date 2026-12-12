@@ -1,0 +1,331 @@
+"""Tools: estimate_cost, validate_plan and the two plan writers (model and rules).
+
+The split of work is deliberate. The model chooses which places, in what order, for how long, and explains
+why. Code does every number: start and end times, travel, fares and totals. Then code checks the plan
+against the user's limits, and the model only gets the list of problems back to fix.
+"""
+
+import json
+import math
+import re
+
+from app.llm import LLMClient
+from app.schemas import Candidate, Issue, Plan, Preferences, Stop
+from app.tools.geo import leg, map_link
+from app.tools.preferences import fmt_money
+
+INTEREST_CATEGORIES = {
+    "food": {"cafe", "restaurant", "veg_restaurant", "fast_food", "ice_cream", "bakery", "food_court"},
+    "walks": {"park", "garden", "lake", "viewpoint"},
+    "music": {"music_venue", "live_music_bar", "event"},
+    "art": {"museum", "gallery", "arts_centre"},
+    "books": {"bookshop", "library"},
+    "movies": {"cinema"},
+    "theatre": {"theatre"},
+    "comedy": {"comedy", "theatre", "arts_centre", "event"},
+    "games": {"board_games", "arcade"},
+    "history": {"heritage", "museum"},
+    "shopping": {"market", "mall"},
+}
+MIN_STOP = 25
+
+
+# ---------- time helpers ----------
+
+def to_min(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def to_hhmm(minutes: int) -> str:
+    minutes = max(0, min(minutes, 24 * 60 - 1))
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def matches(c: Candidate, interest: str) -> bool:
+    return c.category in INTEREST_CATEGORIES.get(interest, set()) or interest in [t.lower() for t in c.tags]
+
+
+# ---------- estimate_cost + scheduling ----------
+
+def schedule(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: str) -> Plan:
+    """Lay picks end to end from the start time, adding travel time and fares. Pure arithmetic."""
+    clock = to_min(prefs.start_time)
+    stops, prev, total = [], None, 0.0
+    for c, minutes, why in picks:
+        travel_min, fare, mode = (0, 0.0, "") if prev is None else leg(
+            (prev.lat, prev.lon) if prev.lat is not None else None,
+            (c.lat, c.lon) if c.lat is not None else None, city, prefs.currency)
+        clock += travel_min
+        start = clock
+        clock += minutes
+        cost = round(c.cost_pp)
+        total += cost + fare
+        stops.append(Stop(
+            candidate_id=c.id, start=to_hhmm(start), end=to_hhmm(clock), title=c.name, kind=c.kind,
+            category=c.category, area=c.area, cost=cost, travel_min=travel_min, travel_cost=fare,
+            why=why.strip(), map_url=map_link(c.name, c.lat, c.lon, city), source=c.source, url=c.url,
+        ))
+        prev = c
+    plan = Plan(stops=stops, total_cost=round(total),
+                total_minutes=(clock - to_min(prefs.start_time)) if stops else 0)
+    return plan
+
+
+# ---------- validate_plan ----------
+
+def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], weather: dict) -> list[Issue]:
+    issues: list[Issue] = []
+
+    def add(code: str, severity: str, message: str) -> None:
+        issues.append(Issue(code=code, severity=severity, message=message))
+
+    if len(plan.stops) < 2 and prefs.hours >= 2:
+        add("too_few", "error", "The plan has fewer than 2 stops for a multi-hour outing.")
+    ids = [s.candidate_id for s in plan.stops]
+    if len(ids) != len(set(ids)):
+        add("duplicate", "error", "The same place appears twice.")
+    for s in plan.stops:
+        c = candidates.get(s.candidate_id)
+        if c is None:
+            add("unknown_place", "error", f"'{s.title or s.candidate_id}' is not one of the places the tools found.")
+            continue
+        if prefs.vegetarian and c.kind == "food" and c.veg_friendly is False:
+            add("not_veg", "error", f"{c.name} is not vegetarian-friendly.")
+        if prefs.vegetarian and c.kind == "food" and c.veg_friendly is None:
+            add("veg_unknown", "warning", f"{c.name} may not have a strong vegetarian menu; check before ordering.")
+        if prefs.avoid_crowds and c.crowded:
+            add("crowded", "error", f"{c.name} is usually crowded on weekends.")
+        if prefs.indoor_only and not c.indoor:
+            add("outdoor", "error", f"{c.name} is outdoors, and you asked for indoor places.")
+        start_h, end_h = to_min(s.start) // 60, (to_min(s.end) - 1) // 60
+        if not c.indoor and any(start_h <= h <= end_h for h in weather.get("rainy_hours", [])):
+            add("rain_clash", "error", f"{c.name} is outdoors during hours with likely rain.")
+        if s.travel_min > 50:
+            add("long_travel", "warning", f"Getting to {c.name} takes about {s.travel_min} minutes.")
+        if c.kind == "event" and not c.url:
+            add("event_no_link", "error", f"{c.name} has no link to confirm it.")
+    budget = prefs.budget
+    if plan.total_cost > budget:
+        add("over_budget", "error",
+            f"Total {fmt_money(plan.total_cost, prefs.currency)} is over the {fmt_money(budget, prefs.currency)} budget.")
+    limit = prefs.hours * 60
+    if plan.total_minutes > limit + 10:
+        add("over_time", "error", f"Takes {plan.total_minutes} minutes but you have {int(limit)}.")
+    if plan.stops and to_min(plan.stops[-1].end) >= 23 * 60 + 30:
+        add("too_late", "warning", "The plan runs close to midnight.")
+    if "food" in prefs.interests and not any(s.kind == "food" for s in plan.stops):
+        add("no_food", "warning", "You mentioned food but the plan has no food stop.")
+    if prefs.energy == "low" and len(plan.stops) > 4:
+        add("too_busy", "warning", "Five stops is a lot for a tiring day.")
+    return issues
+
+
+# ---------- rules writer (fallback and repair) ----------
+
+def _why(c: Candidate, prefs: Preferences, travel_min: int) -> str:
+    bits = []
+    liked = [i for i in prefs.interests if matches(c, i)]
+    if liked:
+        bits.append(f"matches your interest in {liked[0]}")
+    if c.cost_pp == 0:
+        bits.append("free")
+    elif c.cost_pp <= prefs.budget * 0.2:
+        bits.append(f"about {fmt_money(c.cost_pp, prefs.currency)}, light on the budget")
+    if prefs.vegetarian and c.veg_friendly:
+        bits.append("vegetarian-friendly")
+    if prefs.energy == "low" and c.category in {"cafe", "park", "garden", "lake", "gallery", "museum", "bookshop"}:
+        bits.append("easy-going pace for a tired day")
+    if prefs.avoid_crowds and not c.crowded:
+        bits.append("usually calmer than the big spots")
+    if 0 < travel_min <= 15:
+        bits.append("short hop from the last stop")
+    text = ", ".join(bits) or "a good fit near the others"
+    return text[0].upper() + text[1:] + "."
+
+
+def _score(c: Candidate, prefs: Preferences, prev: Candidate | None, weather: dict, remaining: float,
+           city: str) -> float:
+    score = 0.0
+    score += 3 * sum(1 for i in prefs.interests if matches(c, i))
+    if prefs.vegetarian and c.kind == "food":
+        score += 2 if c.veg_friendly else (-20 if c.veg_friendly is False else -1)
+    if prefs.avoid_crowds and c.crowded:
+        score -= 20
+    if not c.indoor and (prefs.indoor_only or weather.get("rain_risk") == "high"):
+        score -= 20 if prefs.indoor_only else 6
+    if prev is not None:
+        minutes, _, _ = leg((prev.lat, prev.lon) if prev.lat is not None else None,
+                            (c.lat, c.lon) if c.lat is not None else None, city, prefs.currency)
+        score -= minutes / 10
+    if c.cost_pp > remaining:
+        score -= 10
+    if prefs.energy == "low" and c.duration_min > 120:
+        score -= 2
+    if c.kind == "event":
+        score -= 1  # leads from the web are less certain than mapped places
+    return score
+
+
+def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, city: str,
+              exclude: set[str] | None = None) -> Plan:
+    exclude = exclude or set()
+    pool = [c for c in candidates if c.id not in exclude]
+    hours = prefs.hours
+    n = 2 if hours <= 2.5 else 3 if hours <= 4.5 or prefs.energy == "low" else 4 if hours <= 7 else 5
+    # alternate: activity, food, activity... with food in the middle for longer plans
+    kinds = ["activity", "food", "activity", "food", "activity"][:n]
+    if n == 2 and "food" not in prefs.interests:
+        kinds = ["activity", "activity"]
+    picks: list[tuple[Candidate, int, str]] = []
+    prev, spent, used = None, 0.0, set()
+    for i, kind in enumerate(kinds):
+        remaining = prefs.budget - spent
+        options = [c for c in pool if c.id not in used and (c.kind == kind or (kind == "activity" and c.kind == "event"))]
+        if not options:
+            options = [c for c in pool if c.id not in used]
+        if not options:
+            break
+        # rain early and late: keep outdoor stops away from rainy hours by preferring indoor in those slots
+        best = max(options, key=lambda c: _score(c, prefs, prev, weather, remaining / max(1, n - i), city))
+        travel = 0 if prev is None else leg((prev.lat, prev.lon) if prev.lat is not None else None,
+                                            (best.lat, best.lon) if best.lat is not None else None, city,
+                                            prefs.currency)[0]
+        picks.append((best, best.duration_min, _why(best, prefs, travel)))
+        used.add(best.id)
+        spent += best.cost_pp
+        prev = best
+    picks = _fit_time(picks, prefs, city)
+    plan = schedule(picks, prefs, city)
+    while plan.total_cost > prefs.budget and len(picks) > 2:
+        priciest = max(range(len(picks)), key=lambda k: picks[k][0].cost_pp)
+        picks.pop(priciest)
+        picks = _fit_time(picks, prefs, city)
+        plan = schedule(picks, prefs, city)
+    plan.composed_by = "rules"
+    plan.title = f"A {('calm' if prefs.energy == 'low' else 'easy')} Saturday in {city}"
+    plan.summary = "Built from nearby places that match what you asked for, with times and costs worked out."
+    return plan
+
+
+def _fit_time(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: str) -> list[tuple[Candidate, int, str]]:
+    """Shrink stays, then drop the last stop, until the plan fits the time available."""
+    limit = int(prefs.hours * 60)
+    picks = list(picks)
+    while picks:
+        plan = schedule(picks, prefs, city)
+        over = plan.total_minutes - limit
+        if over <= 0:
+            return picks
+        flexible = sum(max(0, m - MIN_STOP) for _, m, _ in picks)
+        if flexible >= over:
+            ratio = over / flexible
+            picks = [(c, max(MIN_STOP, math.floor(m - (m - MIN_STOP) * ratio)), w) for c, m, w in picks]
+            if schedule(picks, prefs, city).total_minutes < plan.total_minutes:
+                continue
+        picks = picks[:-1]
+    return picks
+
+
+def backup_text(plan: Plan, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str) -> str:
+    used = {s.candidate_id for s in plan.stops}
+    outdoor = [s for s in plan.stops if s.candidate_id in {c.id for c in candidates if not c.indoor}]
+    indoor = [c for c in candidates if c.indoor and c.kind == "activity" and c.id not in used
+              and not (prefs.avoid_crowds and c.crowded)]
+    if outdoor and indoor:
+        alt = max(indoor, key=lambda c: sum(1 for i in prefs.interests if matches(c, i)) - (c.cost_pp > prefs.budget / 3))
+        return (f"If it rains or {outdoor[0].title} feels too much, swap it for {alt.name}"
+                f"{' in ' + alt.area if alt.area else ''} (indoors, about {fmt_money(alt.cost_pp, prefs.currency)}).")
+    spare = [c for c in candidates if c.id not in used and c.kind == "food" and not (prefs.avoid_crowds and c.crowded)]
+    if spare:
+        c = spare[0]
+        return f"If a place is full, {c.name}{' in ' + c.area if c.area else ''} is a nearby alternative."
+    return "If anything is closed, the map links help you find the nearest similar place."
+
+
+# ---------- model writer ----------
+
+COMPOSE_SYSTEM = """You plan one realistic Saturday outing for a person, using ONLY places from the list you are given.
+Each place line is: id | name | kind | category | area | cost per person | usual minutes | indoor/outdoor | notes.
+Rules:
+- Pick 2 to 5 stops by id, in the order they should happen. Use only ids from the list.
+- Choose minutes for each stop (25 to 180). The app adds travel time and works out all costs and times.
+- Respect the person's budget, time, diet, energy and crowd preferences. Tired means fewer, calmer stops.
+- Keep outdoor stops out of rainy hours. Group stops that are close to each other.
+- An "event" is a lead found on the web this week: use at most one, only if it clearly fits.
+- For each stop write "why": one or two plain sentences on why it fits this person. No prices or times in "why".
+- "tradeoffs": 2 or 3 short sentences on what you chose over what, and why.
+- "backup": one sentence with a plan B if it rains or a place is full, naming a place from the list.
+Return only JSON: {"title": str, "summary": str, "stops": [{"id": str, "minutes": int, "why": str}],
+"tradeoffs": [str], "backup": str}"""
+
+REVISE_PREFIX = "Your last plan broke these checks. Fix them and return the full JSON again.\n"
+
+
+def candidate_table(candidates: list[Candidate], currency: str) -> str:
+    lines = []
+    for c in candidates:
+        flags = []
+        if c.crowded:
+            flags.append("often crowded")
+        if c.veg_friendly is True:
+            flags.append("veg-friendly")
+        if c.veg_friendly is False:
+            flags.append("not veg")
+        if c.kind == "event":
+            flags.append(c.note[:100])
+        elif c.note:
+            flags.append(c.note[:60])
+        lines.append(" | ".join([c.id, c.name, c.kind, c.category, c.area or "-", fmt_money(c.cost_pp, currency),
+                                 str(c.duration_min), "indoor" if c.indoor else "outdoor", "; ".join(flags) or "-"]))
+    return "\n".join(lines)
+
+
+def compose_input(prefs: Preferences, candidates: list[Candidate], weather: dict) -> str:
+    person = {
+        "budget": fmt_money(prefs.budget, prefs.currency), "hours": prefs.hours, "start": prefs.start_time,
+        "energy": prefs.energy, "mood": prefs.mood, "interests": prefs.interests, "vegetarian": prefs.vegetarian,
+        "avoid_crowds": prefs.avoid_crowds, "indoor_only": prefs.indoor_only, "other": prefs.other_constraints,
+    }
+    return (f"Person: {json.dumps(person, ensure_ascii=False)}\n"
+            f"Weather: {weather.get('text')} Rainy hours: {weather.get('rainy_hours') or 'none'}\n"
+            f"Places:\n{candidate_table(candidates, prefs.currency)}")
+
+
+def picks_from_model(data: dict, by_id: dict[str, Candidate]) -> tuple[list[tuple[Candidate, int, str]], list[str]]:
+    picks, unknown = [], []
+    for row in (data.get("stops") or [])[:5]:
+        if not isinstance(row, dict):
+            continue
+        cid = str(row.get("id", "")).strip()
+        c = by_id.get(cid)
+        if c is None:
+            unknown.append(cid or "(blank)")
+            continue
+        try:
+            minutes = int(row.get("minutes") or c.duration_min)
+        except (TypeError, ValueError):
+            minutes = c.duration_min
+        picks.append((c, max(MIN_STOP, min(minutes, 180)), _clean(str(row.get("why", "")))))
+    return picks, unknown
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()[:320]
+
+
+def finish(plan: Plan, data: dict) -> Plan:
+    plan.title = _clean(str(data.get("title", "")))[:80] or plan.title
+    plan.summary = _clean(str(data.get("summary", "")))[:300] or plan.summary
+    plan.tradeoffs = [_clean(str(t))[:240] for t in (data.get("tradeoffs") or []) if t][:3]
+    plan.backup = _clean(str(data.get("backup", "")))[:300]
+    return plan
+
+
+async def model_draft(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], weather: dict,
+                      feedback: str = "", previous: dict | None = None) -> dict:
+    user = compose_input(prefs, candidates, weather)
+    if feedback and previous is not None:
+        user += f"\n\n{REVISE_PREFIX}{feedback}\nYour last plan: {json.dumps(previous, ensure_ascii=False)}"
+    return await llm.chat_json(COMPOSE_SYSTEM, user, max_tokens=900, temperature=0.4,
+                               label="revise" if feedback else "compose")

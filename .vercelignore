@@ -1,0 +1,6 @@
+tests/
+docs/
+.github/
+.claude/
+*.md
+!README.md

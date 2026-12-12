@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F3F5F8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151A24" media="(prefers-color-scheme: dark)">
+<title>Saturday Planner</title>
+<meta name="description" content="Tell it your city, budget, time and mood. An agent plans a realistic Saturday with real places, and shows its working.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="shell">
+  <header class="top">
+    <h1>Plan my Saturday</h1>
+    <p class="lede">Say how you feel, what you've got and what you like. It finds real places, checks the weather and this weekend's events, and fits it all into your time and budget.</p>
+  </header>
+
+  <main class="layout">
+    <section class="compose" aria-label="Your Saturday">
+      <form id="form" novalidate>
+        <label class="sr-only" for="text">Describe your Saturday</label>
+        <textarea id="text" name="text" rows="4" maxlength="800"
+          placeholder="I'm in Bangalore, a bit tired, have about 4 hours and ₹2000. Love food and live music, vegetarian, not into crowds."></textarea>
+
+        <div class="presets" aria-label="Examples">
+          <span class="presets-label">Try:</span>
+          <button type="button" class="preset" data-preset="brief">Tired in Bangalore</button>
+          <button type="button" class="preset" data-preset="rain">Rainy Mumbai, indoors</button>
+          <button type="button" class="preset" data-preset="cheap">₹600 in Delhi</button>
+          <button type="button" class="preset" data-preset="day">Full day in Pune</button>
+        </div>
+
+        <details class="more" id="more">
+          <summary>Add details</summary>
+          <div class="fields">
+            <label>City<input id="city" name="city" autocomplete="address-level2" placeholder="Bangalore"></label>
+            <label>Budget<input id="budget" name="budget" inputmode="numeric" placeholder="2000"></label>
+            <label>Time<input id="hours" name="available_time" placeholder="4 hours"></label>
+            <label>Start<input id="start" name="start_time" type="time"></label>
+            <label class="wide">Mood<input id="mood" name="mood" placeholder="tired but wants to do something fun"></label>
+          </div>
+          <fieldset class="chips" id="interests">
+            <legend>Into</legend>
+            <button type="button" data-v="food">Food</button><button type="button" data-v="music">Music</button><button type="button" data-v="walks">Walks</button><button type="button" data-v="art">Art</button><button type="button" data-v="books">Books</button><button type="button" data-v="movies">Movies</button><button type="button" data-v="theatre">Theatre</button><button type="button" data-v="games">Games</button><button type="button" data-v="history">History</button>
+          </fieldset>
+          <fieldset class="chips" id="constraints">
+            <legend>Keep in mind</legend>
+            <button type="button" data-v="vegetarian">Vegetarian</button><button type="button" data-v="vegan">Vegan</button><button type="button" data-v="avoid crowded places">Avoid crowds</button><button type="button" data-v="indoor only">Indoors only</button>
+          </fieldset>
+        </details>
+
+        <button class="go" id="go" type="submit">Plan my Saturday</button>
+        <p class="form-error" id="formError" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section class="result" id="result" aria-live="polite" hidden>
+      <div id="clarify" class="clarify" hidden></div>
+
+      <article id="plan" class="plan" hidden>
+        <header class="plan-head">
+          <h2 id="planTitle"></h2>
+          <p id="planSummary" class="plan-summary"></p>
+          <div class="meters">
+            <div class="meter"><div class="meter-top"><span>Spend</span><strong id="costText"></strong></div><div class="bar"><i id="costBar"></i></div></div>
+            <div class="meter"><div class="meter-top"><span>Time</span><strong id="timeText"></strong></div><div class="bar"><i id="timeBar"></i></div></div>
+          </div>
+          <p id="weather" class="weather"></p>
+        </header>
+        <ol id="stops" class="stops"></ol>
+        <div id="notes" class="notes"></div>
+      </article>
+
+      <div id="skeleton" class="skeleton" hidden aria-hidden="true"><i></i><i></i><i></i></div>
+
+      <section class="trace" aria-label="How this plan was made">
+        <button type="button" class="trace-toggle" id="traceToggle" aria-expanded="true" aria-controls="traceBody">How this plan was made</button>
+        <div id="traceBody">
+          <ol id="trace" class="trace-list"></ol>
+          <p id="stats" class="stats"></p>
+        </div>
+      </section>
+
+      <section id="leads" class="leads" hidden>
+        <h3>Also on this weekend</h3>
+        <ul id="leadList"></ul>
+        <p class="hint">Found on the web just now. Check dates and prices at the link.</p>
+      </section>
+    </section>
+  </main>
+
+  <footer class="foot">Places from OpenStreetMap, weather from Open-Meteo. Costs are typical estimates; check hours before you go.</footer>
+</div>
+<script src="/app.js" defer></script>
+</body>
+</html>

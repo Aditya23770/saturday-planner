@@ -1,0 +1,94 @@
+"""Shared fakes: every outside service (Overpass, Open-Meteo, search, the model) is answered locally."""
+
+import json
+
+import httpx
+import pytest
+
+from app.config import Settings
+
+OVERPASS_ELEMENTS = [
+    {"type": "node", "id": 1, "lat": 12.9763, "lon": 77.5929,
+     "tags": {"name": "Cubbon Park", "leisure": "park", "opening_hours": "06:00-18:00", "website": "https://x.test"}},
+    {"type": "node", "id": 2, "lat": 12.9752, "lon": 77.6046, "tags": {"name": "Blossom Book House", "shop": "books"}},
+    {"type": "node", "id": 3, "lat": 12.9740, "lon": 77.6010,
+     "tags": {"name": "Green Leaf Cafe", "amenity": "cafe", "diet:vegetarian": "yes", "addr:street": "Church Street"}},
+    {"type": "node", "id": 4, "lat": 12.9700, "lon": 77.6000,
+     "tags": {"name": "Meat Palace", "amenity": "restaurant", "diet:vegetarian": "no"}},
+    {"type": "way", "id": 5, "center": {"lat": 12.9611, "lon": 77.6387},
+     "tags": {"name": "Domlur Music Hall", "amenity": "music_venue"}},
+    {"type": "node", "id": 6, "lat": 12.9720, "lon": 77.5960, "tags": {"name": "Big Mall", "shop": "mall"}},
+    {"type": "node", "id": 7, "lat": 12.9760, "lon": 77.6000,
+     "tags": {"name": "Sattvik Kitchen", "amenity": "restaurant", "diet:vegetarian": "only"}},
+]
+
+
+def forecast(rain_hours=()):
+    times = [f"2026-12-12T{h:02d}:00" for h in range(24)]
+    return {"hourly": {"time": times, "temperature_2m": [22.0] * 24,
+                       "precipitation_probability": [80 if h in rain_hours else 5 for h in range(24)],
+                       "weather_code": [61 if h in rain_hours else 1 for h in range(24)]}}
+
+
+class World:
+    """Configurable fake internet."""
+
+    def __init__(self):
+        self.overpass_ok = True
+        self.weather_ok = True
+        self.rain_hours: tuple = ()
+        self.search_ok = True
+        self.calls: list[str] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        self.calls.append(host)
+        if "overpass" in host:
+            return httpx.Response(200, json={"elements": OVERPASS_ELEMENTS}) if self.overpass_ok else httpx.Response(504)
+        if host == "api.open-meteo.com":
+            return httpx.Response(200, json=forecast(self.rain_hours)) if self.weather_ok else httpx.Response(500)
+        if host == "api.firecrawl.dev":
+            if not self.search_ok:
+                return httpx.Response(500)
+            return httpx.Response(200, json={"success": True, "data": {"web": [
+                {"title": "Acoustic evening at Domlur", "url": "https://allevents.in/bangalore/acoustic-1",
+                 "description": "Sat 8 PM, unplugged set"}]}})
+        if host == "nominatim.openstreetmap.org":
+            return httpx.Response(200, json=[{"lat": "15.0", "lon": "74.0"}])
+        return httpx.Response(404)
+
+
+class FakeLLM:
+    """Plays the model. `replies` are dicts returned in order for compose calls."""
+
+    def __init__(self, parse=None, replies=None, fail=False):
+        self.parse = parse or {}
+        self.replies = list(replies or [])
+        self.fail = fail
+        self.seen: list[str] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        system = body["messages"][0]["content"]
+        self.seen.append(body["messages"][1]["content"])
+        if self.fail:
+            return httpx.Response(503)
+        if system.startswith("You turn a person's description"):
+            content = json.dumps(self.parse)
+        else:
+            content = json.dumps(self.replies.pop(0) if self.replies else {"stops": []})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}],
+                                         "usage": {"prompt_tokens": 100, "completion_tokens": 50}})
+
+
+@pytest.fixture
+def world():
+    from app.tools import places
+    places._CACHE.clear()
+    return World()
+
+
+@pytest.fixture
+def settings():
+    return Settings(llm_base_url="https://llm.test/v1", llm_model="test-model", llm_api_key="k", llm_timeout=5,
+                    search_api_key="", firecrawl_api_key="fc", rate_limit_per_minute=100)
