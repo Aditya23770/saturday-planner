@@ -30,6 +30,17 @@ def forecast(rain_hours=()):
                        "weather_code": [61 if h in rain_hours else 1 for h in range(24)]}}
 
 
+def span_forecast(first, last, rain_days):
+    from datetime import date, timedelta
+    a, b = date.fromisoformat(first), date.fromisoformat(last)
+    days = [a + timedelta(days=i) for i in range((b - a).days + 1)]
+    times = [f"{d.isoformat()}T{h:02d}:00" for d in days for h in range(24)]
+    wet = [d.isoformat() in rain_days for d in days for _ in range(24)]
+    return {"hourly": {"time": times, "temperature_2m": [24.0] * len(times),
+                       "precipitation_probability": [85 if w else 5 for w in wet],
+                       "weather_code": [61 if w else 1 for w in wet]}}
+
+
 class World:
     """Configurable fake internet."""
 
@@ -38,6 +49,7 @@ class World:
         self.weather_ok = True
         self.rain_hours: tuple = ()
         self.search_ok = True
+        self.rain_days: set = set()
         self.nominatim_pois: list[dict] = []
         self.calls: list[str] = []
 
@@ -47,7 +59,12 @@ class World:
         if "overpass" in host:
             return httpx.Response(200, json={"elements": OVERPASS_ELEMENTS}) if self.overpass_ok else httpx.Response(504)
         if host == "api.open-meteo.com":
-            return httpx.Response(200, json=forecast(self.rain_hours)) if self.weather_ok else httpx.Response(500)
+            if not self.weather_ok:
+                return httpx.Response(500)
+            first, last = request.url.params.get("start_date"), request.url.params.get("end_date")
+            if first and last and first != last:
+                return httpx.Response(200, json=span_forecast(first, last, self.rain_days))
+            return httpx.Response(200, json=forecast(self.rain_hours))
         if host == "api.firecrawl.dev":
             if not self.search_ok:
                 return httpx.Response(500)

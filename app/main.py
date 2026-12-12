@@ -1,7 +1,7 @@
-import os
 """HTTP layer: one streaming endpoint for plans, a health check, and the page itself."""
 
 import json
+import os
 import logging
 import random
 import time
@@ -9,7 +9,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 import httpx
-from fastapi import HTTPException, FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
