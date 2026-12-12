@@ -160,14 +160,16 @@
       el("h2", { text: p.title || "Your day" }),
       p.summary && el("p", { class: "plan-summary", text: p.summary }),
       el("div", { class: "meters" },
-        meter("Spend", `${money(p.total_cost, cur)} of ${money(e.budget, cur)}`, p.total_cost / Math.max(1, e.budget)),
+        meter((p.people || 1) > 1 ? `Spend for ${p.people}` : "Spend", `${money(p.total_cost, cur)} of ${money(e.budget, cur)}`, p.total_cost / Math.max(1, e.budget)),
         meter("Time", `${dur(p.total_minutes)} of ${dur(lim)}`, p.total_minutes / Math.max(1, lim)))));
 
     const list = el("ol", { class: "stops" });
+    if (p.leave_by && p.stops.length) list.append(el("li", { class: "hop leave", text: `Leave by ${p.leave_by}. It's about ${p.first_leg_min} min to ${p.stops[0].title}.` }));
     p.stops.forEach((s, i) => {
       if (i > 0) list.append(el("li", { class: "hop", text: s.travel_cost > 0 ? `${s.travel_min} min ride, about ${money(s.travel_cost, cur)}` : `${s.travel_min} min walk` }));
       const link = safeUrl(s.map_url);
-      const bits = [s.area, s.category.replace(/_/g, " "), s.cost > 0 ? `about ${money(s.cost, cur)}` : "free"].filter(Boolean);
+      const each = (p.people || 1) > 1 ? " each" : "";
+      const bits = [s.area, s.category.replace(/_/g, " "), s.cost > 0 ? `about ${money(s.cost, cur)}${each}` : "free", s.open_note].filter(Boolean);
       const body = el("div", { class: "stop-body" },
         el("h3", {}, link ? el("a", { href: link, target: "_blank", rel: "noopener", text: s.title }) : s.title),
         el("p", { class: "stop-meta", text: bits.join(", ") }),

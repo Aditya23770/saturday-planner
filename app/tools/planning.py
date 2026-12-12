@@ -8,9 +8,11 @@ against the user's limits, and the model only gets the list of problems back to 
 import json
 import math
 import re
+from datetime import date
 
 from app.llm import LLMClient
 from app.schemas import Candidate, Issue, Plan, Preferences, Stop
+from app.tools import hours as opening
 from app.tools.geo import leg, map_link
 from app.tools.preferences import fmt_money
 
@@ -28,6 +30,7 @@ INTEREST_CATEGORIES = {
     "shopping": {"market", "mall"},
 }
 MIN_STOP = 25
+RIDE_SEATS = 3  # people who share one ride
 
 
 # ---------- time helpers ----------
@@ -42,6 +45,22 @@ def to_hhmm(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+def weekday(prefs: Preferences) -> int:
+    """Day of the week of the outing, 0 = Monday. Saturday when no date is set."""
+    try:
+        return date.fromisoformat(prefs.date).weekday()
+    except ValueError:
+        return 5
+
+
+def open_ok(c: Candidate, wd: int, start: int, end: int) -> bool | None:
+    return opening.open_at(c.hours, wd, start, end) if c.hours else None
+
+
+def closed_all_day(c: Candidate, wd: int) -> bool:
+    return bool(c.hours) and opening.day_text(c.hours, wd) == "closed that day"
+
+
 def matches(c: Candidate, interest: str) -> bool:
     return c.category in INTEREST_CATEGORIES.get(interest, set()) or interest in [t.lower() for t in c.tags]
 
@@ -49,9 +68,14 @@ def matches(c: Candidate, interest: str) -> bool:
 # ---------- estimate_cost + scheduling ----------
 
 def schedule(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: str) -> Plan:
-    """Lay picks end to end from the start time, adding travel time and fares. Pure arithmetic."""
+    """Lay picks end to end from the start time, adding travel time and fares. Pure arithmetic.
+
+    Entry and food costs are per person; a ride is shared by up to RIDE_SEATS people."""
     clock = to_min(prefs.start_time)
     stops, prev, total = [], None, 0.0
+    people = max(1, prefs.people)
+    rides = math.ceil(people / RIDE_SEATS)
+    wd = weekday(prefs)
     for c, minutes, why in picks:
         travel_min, fare, mode = (0, 0.0, "") if prev is None else leg(
             (prev.lat, prev.lon) if prev.lat is not None else None,
@@ -60,14 +84,16 @@ def schedule(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: 
         start = clock
         clock += minutes
         cost = round(c.cost_pp)
-        total += cost + fare
+        total += cost * people + fare * rides
+        until = opening.closes(c.hours, wd, start) if c.hours and open_ok(c, wd, start, clock) else ""
         stops.append(Stop(
+            open_note=f"Open until {until}" if until else "",
             candidate_id=c.id, start=to_hhmm(start), end=to_hhmm(clock), title=c.name, kind=c.kind,
-            category=c.category, area=c.area, cost=cost, travel_min=travel_min, travel_cost=fare,
+            category=c.category, area=c.area, cost=cost, travel_min=travel_min, travel_cost=fare * rides,
             why=why.strip(), map_url=map_link(c.name, c.lat, c.lon, city), source=c.source, url=c.url,
         ))
         prev = c
-    plan = Plan(stops=stops, total_cost=round(total),
+    plan = Plan(stops=stops, total_cost=round(total), people=people,
                 total_minutes=(clock - to_min(prefs.start_time)) if stops else 0)
     return plan
 
@@ -85,6 +111,7 @@ def interest_categories(interest: str) -> set[str]:
 
 def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], weather: dict) -> list[Issue]:
     issues: list[Issue] = []
+    wd = weekday(prefs)
 
     def add(code: str, severity: str, message: str) -> None:
         issues.append(Issue(code=code, severity=severity, message=message))
@@ -114,6 +141,9 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
             add("long_travel", "warning", f"Getting to {c.name} takes about {s.travel_min} minutes.")
         if c.kind == "event" and not c.url:
             add("event_no_link", "error", f"{c.name} has no link to confirm it.")
+        if open_ok(c, wd, to_min(s.start), to_min(s.end)) is False:
+            when = opening.day_text(c.hours, wd)
+            add("closed", "error", f"{c.name} is not open from {s.start} to {s.end} that day ({when}).")
     budget = prefs.budget
     if plan.total_cost > budget:
         add("over_budget", "error",
@@ -192,7 +222,9 @@ def _score(c: Candidate, prefs: Preferences, prev: Candidate | None, weather: di
 def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, city: str,
               exclude: set[str] | None = None) -> Plan:
     exclude = exclude or set()
-    pool = [c for c in candidates if c.id not in exclude]
+    wd = weekday(prefs)
+    pool = [c for c in candidates if c.id not in exclude and not closed_all_day(c, wd)]
+    people = max(1, prefs.people)
     hours = prefs.hours
     n = 2 if hours <= 2.5 else 3 if hours <= 4.5 or prefs.energy == "low" else 4 if hours <= 7 else 5
     # alternate: activity, food, activity... with food in the middle for longer plans
@@ -202,7 +234,7 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
     picks: list[tuple[Candidate, int, str]] = []
     prev, spent, used = None, 0.0, set()
     for i, kind in enumerate(kinds):
-        remaining = prefs.budget - spent
+        remaining = prefs.budget / people - spent
         options = [c for c in pool if c.id not in used and (c.kind == kind or (kind == "activity" and c.kind == "event"))]
         if not options:
             options = [c for c in pool if c.id not in used]
@@ -232,6 +264,10 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
             break
         picks = _fit_time(picks, prefs, city)
         plan = schedule(picks, prefs, city)
+    shut = {s.candidate_id for s in plan.stops
+            if (c := next((x for x in pool if x.id == s.candidate_id), None)) and open_ok(c, wd, to_min(s.start), to_min(s.end)) is False}
+    if shut and len(exclude) < 12:   # plan again around places that would be closed when we arrive
+        return rule_plan(prefs, candidates, weather, city, exclude | shut)
     plan.composed_by = "rules"
     day = prefs.day_label.split(", ")[-1].split(" ")[0] if prefs.day_label else "day"
     plan.title = f"A {('calm' if prefs.energy == 'low' else 'easy')} {day} in {city}"
@@ -284,6 +320,7 @@ Rules:
 - Respect the budget, time, diet, energy, crowd and access needs. Tired means fewer, calmer stops.
 - Fit the occasion: a date wants a calm, nice spot; family wants easy and seated; a visitor wants local character.
 - Keep outdoor stops out of rainy hours. Group stops that are close to each other.
+- When a place's notes give its hours that day, only visit it while it is open, and skip it if closed that day.
 - An "event" is a lead found on the web for that day: use at most one, only if it clearly fits.
 - If "change" is given, keep the plan on screen and change only what it asks, then explain the change in "summary" in one or two short sentences.
 - Write to the user as "you". For each stop, "why" is one or two plain sentences on why it fits you. No prices or times.
@@ -295,10 +332,12 @@ Return only JSON: {"title": str, "summary": str, "stops": [{"id": str, "minutes"
 REVISE_PREFIX = "Your last plan broke these checks. Fix them and return the full JSON again.\n"
 
 
-def candidate_table(candidates: list[Candidate], currency: str) -> str:
+def candidate_table(candidates: list[Candidate], currency: str, wd: int | None = None) -> str:
     lines = []
     for c in candidates:
         flags = []
+        if c.hours and wd is not None and opening.day_text(c.hours, wd):
+            flags.append(opening.day_text(c.hours, wd))
         if c.crowded:
             flags.append("often crowded")
         if c.veg_friendly is True:
@@ -321,10 +360,13 @@ def compose_input(prefs: Preferences, candidates: list[Candidate], weather: dict
         "start": prefs.start_time, "energy": prefs.energy, "mood": prefs.mood, "occasion": prefs.occasion,
         "interests": prefs.interests, "vegetarian": prefs.vegetarian, "avoid_crowds": prefs.avoid_crowds,
         "indoor_only": prefs.indoor_only, "step_free": prefs.step_free, "other": prefs.other_constraints,
+        "people": prefs.people,
     }
+    if prefs.people > 1:
+        you["budget"] += f" in total for {prefs.people} people; place costs are per person"
     text = (f"You: {json.dumps(you, ensure_ascii=False)}\n"
             f"Weather: {weather.get('text')} Rainy hours: {weather.get('rainy_hours') or 'none'}\n"
-            f"Places:\n{candidate_table(candidates, prefs.currency)}")
+            f"Places:\n{candidate_table(candidates, prefs.currency, weekday(prefs))}")
     if change:
         text += f"\nPlan on screen (ids in order): {', '.join(on_screen or [])}\nChange: <user>{change}</user>"
     return text

@@ -68,6 +68,7 @@ class Preferences(BaseModel):
     search_queries: list[str] = Field(default_factory=list)  # what the parser wants searched on the web
     range: list[str] = Field(default_factory=list)  # ISO days to compare before planning; empty for one day
     web_pages: int | None = None  # 0..3 pages of fresh web context the model asked for; None means the default
+    people: int = 1              # how many are going; the budget is the total for all of them
 
 
 class Question(BaseModel):
@@ -95,6 +96,7 @@ class Candidate(BaseModel):
     source: str = "osm"
     url: str = ""
     note: str = ""
+    hours: str = ""          # OpenStreetMap opening_hours, as tagged
 
 
 class Stop(BaseModel):
@@ -106,6 +108,7 @@ class Stop(BaseModel):
     category: str = ""
     area: str = ""
     cost: float = 0
+    open_note: str = ""      # "Open until 22:00" when the map has its hours
     travel_min: int = 0      # travel from the previous stop
     travel_cost: float = 0
     why: str = ""
@@ -133,6 +136,9 @@ class Plan(BaseModel):
     issues: list[Issue] = Field(default_factory=list)
     day_label: str = ""
     sources: list[str] = Field(default_factory=list)  # where the data came from, in plain words
+    people: int = 1
+    leave_by: str = ""        # HH:MM to leave home, when we know where home is
+    first_leg_min: int = 0
 
 
 class Route(BaseModel):

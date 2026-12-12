@@ -203,6 +203,33 @@ def day_label(day: date, today: date) -> str:
     return base
 
 
+WORD_NUM = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "ten": 10}
+_N = r"(\d{1,2}|two|three|four|five|six|seven|eight|ten)"
+PEOPLE_RES = [  # (pattern, how many to add to the number found: the user counts themselves in "with 2 friends")
+    (re.compile(rf"\b(?:for|we are|we're|there are|group of|party of|family of)\s+{_N}\b(?!\s*(?:hours?|hrs?|h\b|pm|am|:|min|minutes|days?|km))"), 0),
+    (re.compile(rf"\b{_N}\s+(?:people|persons|pax|adults|of us|guests)\b"), 0),
+    (re.compile(rf"\bwith\s+(?:my\s+)?{_N}\s+(?:friends|colleagues|kids|children|cousins|others)\b"), 1),
+]
+PAIR_WORDS = ["date night", "my wife", "my husband", "my partner", "my girlfriend", "my boyfriend", "my fiance",
+              "anniversary", "a date", "with my mom", "with my dad", "with a friend", "the two of us", "both of us"]
+
+
+def parse_people(text: str) -> int | None:
+    """How many are going, from plain words. None when the text does not say."""
+    low = (text or "").lower()
+    for pattern, extra in PEOPLE_RES:
+        m = pattern.search(low)
+        if m:
+            raw = m.group(1)
+            n = WORD_NUM.get(raw) or int(raw)
+            return max(1, min(20, n + extra))
+    if any(w in low for w in PAIR_WORDS):
+        return 2
+    if any(w in low for w in ["just me", "by myself", "solo", "alone"]):
+        return 1
+    return None
+
+
 def rule_preferences(req: PlanRequest) -> Preferences:
     """Everything the rules can read, with nothing invented."""
     blob = " ".join([req.text, req.mood, req.available_time, " ".join(req.interests), " ".join(req.constraints)])
@@ -238,6 +265,7 @@ ROUTER_TASK = """Read the latest user message (with the recent chat for context)
 "intent": "plan" (a new plan) | "edit" (change the plan already on screen) | "help" (what you can do / how to use you) | "chat" (greetings, thanks, small talk),
 "reply": for help, chat, out or unsafe: 1 to 3 short friendly sentences, and for out of scope say what you can do instead with one example; for partial: one sentence on what you left out; else "",
 "edit": for edit, the change in a few plain words, else "",
+"people": how many are going in total, counting the user, as an integer, or null if not said,
 "occasion": what the outing is for ("date", "friends", "family", "solo reset", "visitor", "birthday", or a short phrase) or null,
 "day": the day asked for as written ("tomorrow", "Sunday", "20 Dec") or null,
 "city": string or null, "budget": number or null (total), "currency": ISO code or null, "hours": number or null,
@@ -321,6 +349,14 @@ def _first(*values):
         if v not in (None, "", [], 0):
             return v
     return None
+
+
+def _people(answer: str | None, text: str, model, occasion: str, base: int | None) -> int:
+    """Answer > words in this message > the model > the occasion > the plan on screen > one."""
+    from_answer = parse_people(answer or "") or (int(answer) if (answer or "").strip().isdigit() else None)
+    model_n = model if isinstance(model, int) and not isinstance(model, bool) and 1 <= model <= 20 else None
+    pair = 2 if occasion.lower() in ("date", "anniversary") else None
+    return max(1, min(20, from_answer or parse_people(text) or model_n or pair or base or 1))
 
 
 def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
@@ -407,6 +443,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         search_queries=[q for q in (m.get("search_queries") or []) if isinstance(q, str)][:2],
         web_pages=_pages(m.get("web_pages")),
         range=[d.isoformat() for d in span],
+        people=_people(answers.get("people"), req.text, m.get("people"), occasion, b.people if base else None),
     )
     if prefs.vegan:
         prefs.vegetarian = True

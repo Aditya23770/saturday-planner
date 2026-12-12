@@ -1,8 +1,44 @@
 [
-  {"name": "tired budget evening", "text": "Bangalore, Saturday, 4 hours, 2000 rupees. Tired but want something fun.", "budget": 2000, "hours": 4},
-  {"name": "date night", "text": "Date night in Mumbai tomorrow, 3 hours, 3000 rupees, quiet places", "budget": 3000, "hours": 3},
-  {"name": "vegetarian family", "text": "Family day in Delhi on Sunday, 6 hours, 4000 budget, vegetarian, no stairs", "budget": 4000, "hours": 6},
-  {"name": "tiny budget", "text": "Pune, 2 hours, 300 rupees, just want to get out of the house", "budget": 300, "hours": 2},
-  {"name": "long day abroad", "text": "London on Saturday, 8 hours, 120 pounds, art and food", "budget": 120, "hours": 8},
-  {"name": "rainy indoor", "text": "Hyderabad, 5 hours, 2500, indoors only, books and coffee", "budget": 2500, "hours": 5}
+  {
+    "name": "tired budget evening",
+    "text": "Bangalore, Saturday, 4 hours, 2000 rupees. Tired but want something fun.",
+    "budget": 2000,
+    "hours": 4
+  },
+  {
+    "name": "date night",
+    "text": "Date night in Mumbai tomorrow, 3 hours, 3000 rupees, quiet places",
+    "budget": 3000,
+    "hours": 3
+  },
+  {
+    "name": "vegetarian family",
+    "text": "Family day in Delhi on Sunday, 6 hours, 4000 budget, vegetarian, no stairs",
+    "budget": 4000,
+    "hours": 6
+  },
+  {
+    "name": "tiny budget",
+    "text": "Pune, 2 hours, 300 rupees, just want to get out of the house",
+    "budget": 300,
+    "hours": 2
+  },
+  {
+    "name": "long day abroad",
+    "text": "London on Saturday, 8 hours, 120 pounds, art and food",
+    "budget": 120,
+    "hours": 8
+  },
+  {
+    "name": "rainy indoor",
+    "text": "Hyderabad, 5 hours, 2500, indoors only, books and coffee",
+    "budget": 2500,
+    "hours": 5
+  },
+  {
+    "name": "group of four on a budget",
+    "text": "Pune, Saturday, 5 hours, 3000 rupees in total for 4 of us. Books, food and a walk.",
+    "budget": 3000,
+    "hours": 5
+  }
 ]

@@ -354,6 +354,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         plan.backup = planning.backup_text(plan, prefs, candidates, wx, city)
     plan.weather_note = wx["text"]
     plan.day_label = prefs.day_label
+    first = by_id.get(plan.stops[0].candidate_id) if plan.stops else None
+    if loc.get("near_you") and first is not None and first.lat is not None:
+        minutes = geo.leg((loc["lat"], loc["lon"]), (first.lat, first.lon), city, prefs.currency)[0]
+        plan.first_leg_min = minutes
+        plan.leave_by = planning.to_hhmm(planning.to_min(plan.stops[0].start) - minutes)
     if source_note == "curated":
         sources.insert(0, "Places from a hand-picked list (live map data was unavailable)")
         plan.tradeoffs.append("Live map data was unavailable, so these come from a hand-picked list. Check hours before you go.")

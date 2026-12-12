@@ -122,13 +122,12 @@ def _to_candidate(el: dict, currency: str) -> Candidate | None:
     if tags.get("fee") == "no":
         cost = 0
     area = tags.get("addr:suburb") or tags.get("addr:neighbourhood") or tags.get("addr:street") or ""
-    note = f"Hours on OpenStreetMap: {tags['opening_hours']}" if tags.get("opening_hours") else ""
     return Candidate(
         id=f"osm-{el.get('type', 'n')[0]}{el.get('id')}", name=name[:80], kind="food" if cat in FOOD else "activity",
         category=cat, lat=lat, lon=lon, area=area[:50], cost_pp=cost, duration_min=minutes, indoor=indoor,
         crowded=cat in CROWDED_CATEGORIES, veg_friendly=veg if cat in FOOD else None,
         tags=[t for t in (tags.get("cuisine", "").split(";")[:2]) if t], source="OpenStreetMap",
-        url=tags.get("website", "")[:200], note=note,
+        url=tags.get("website", "")[:200], hours=tags.get("opening_hours", "")[:160],
     )
 
 
