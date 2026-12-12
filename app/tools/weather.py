@@ -32,12 +32,18 @@ async def saturday_forecast(lat: float, lon: float, day: date, http: httpx.Async
         timeout=6,
     )
     response.raise_for_status()
-    hourly = response.json()["hourly"]
+    hourly = _hourly(response)
     hours = []
     for t, temp, prob, code in zip(hourly["time"], hourly["temperature_2m"],
                                    hourly["precipitation_probability"], hourly["weather_code"]):
         hours.append({"hour": _hour(t), "temp": temp, "rain_prob": prob or 0, "code": code})
     return {"date": day.isoformat(), "hours": hours}
+
+
+def _hourly(response: httpx.Response) -> dict:
+    """Open-Meteo's hourly series, held to OpenMeteoOut: equal-length series, sane rain chances."""
+    from app.contracts import OpenMeteoOut
+    return OpenMeteoOut.model_validate(response.json()).hourly.model_dump()
 
 
 async def range_forecast(lat: float, lon: float, first: date, last: date, http: httpx.AsyncClient) -> dict[str, dict]:
@@ -52,7 +58,7 @@ async def range_forecast(lat: float, lon: float, first: date, last: date, http: 
         timeout=6,
     )
     response.raise_for_status()
-    hourly = response.json()["hourly"]
+    hourly = _hourly(response)
     days: dict[str, dict] = {}
     for t, temp, prob, code in zip(hourly["time"], hourly["temperature_2m"],
                                    hourly["precipitation_probability"], hourly["weather_code"]):

@@ -1,6 +1,6 @@
 """Typed shapes for everything that crosses a boundary: the request, the tools' output and the plan."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -16,7 +16,8 @@ class PlanRequest(BaseModel):
     mood: str = Field("", max_length=160)
     interests: list[str] = Field(default_factory=list, max_length=10)
     constraints: list[str] = Field(default_factory=list, max_length=10)
-    answers: dict[str, str] = Field(default_factory=dict)  # replies to clarifying questions
+    answers: dict[Annotated[str, Field(max_length=40)], Annotated[str, Field(max_length=200)]] = Field(
+        default_factory=dict, max_length=6)  # replies to clarifying questions
     lat: float | None = Field(None, ge=-90, le=90)   # from the browser, only if the user allows location
     lon: float | None = Field(None, ge=-180, le=180)
     day: str = Field("", max_length=40)          # "tomorrow", "Sunday", "2026-12-20"; default is Saturday

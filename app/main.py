@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from app import agent, ratelimit
-from app.contracts import check_event
+from app.contracts import PageConfig, check_event
 from app.config import load_settings
 from app.llm import LLMClient
 from app.schemas import PlanRequest
@@ -41,11 +41,11 @@ def _examples() -> list[str]:
     """Example prompts from public/config.json, shuffled, for help replies."""
     try:
         data = json.loads((PUBLIC_DIR / "config.json").read_text(encoding="utf-8"))
-        items = list(data.get("examples", []))
-    except (OSError, ValueError):
+        items = [e.text for e in PageConfig.model_validate(data).examples]
+    except (OSError, ValueError):   # ValidationError is a ValueError
         return []
     random.shuffle(items)
-    return [e["text"] if isinstance(e, dict) else str(e) for e in items]
+    return items
 
 
 def _limited(ip: str, per_minute: int) -> bool:

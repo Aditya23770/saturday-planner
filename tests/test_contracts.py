@@ -111,3 +111,75 @@ def test_tool_results_keep_their_contracts():
     contracts.WeatherOut.model_validate(weather.summarise(None, 16, 4))   # no forecast still has a shape
     raw = json.loads(getaways.DATA.read_text())
     assert sum(len(v) for v in getaways._load().values()) == sum(len(v) for v in raw.values())
+
+
+# ---------- raw answers from outside services ----------
+
+import httpx
+
+from app.contracts import (ChatResponse, CuratedRow, GeocodeRow, NominatimRow, OpenMeteoOut, OverpassElement,
+                           PageConfig, SearchHit, valid_rows)
+from app.schemas import PlanRequest as _Req
+
+
+def test_chat_envelope():
+    assert ChatResponse.model_validate({"choices": [{"message": {"content": "{}"}}]}).choices[0].message["content"] == "{}"
+    for bad in ({"choices": []}, {"error": "x"}, {"choices": [{"message": {"content": 3}}]}):
+        with pytest.raises(ValidationError):
+            ChatResponse.model_validate(bad)
+
+
+def test_malformed_model_envelope_falls_back_to_rules(settings, world):
+    def handler(request):
+        return httpx.Response(200, json={"choices": []})
+    fake = type("F", (), {"handler": staticmethod(handler)})
+    plan = final_plan(run(BRIEF, settings, world, fake))["plan"]
+    assert plan["composed_by"] == "rules" and plan["total_cost"] <= 2000
+
+
+def test_open_meteo_contract():
+    good = {"hourly": {"time": ["2026-12-19T16:00"], "temperature_2m": [24.0],
+                       "precipitation_probability": [None], "weather_code": [1]}}
+    OpenMeteoOut.model_validate(good)
+    uneven = {"hourly": {**good["hourly"], "weather_code": [1, 2]}}
+    for bad in ({}, uneven, {"hourly": {**good["hourly"], "precipitation_probability": [140]}}):
+        with pytest.raises(ValidationError):
+            OpenMeteoOut.model_validate(bad)
+
+
+def test_map_rows_drop_one_bad_row_and_keep_the_rest():
+    rows = [{"type": "node", "id": 1, "lat": 12.9, "lon": 77.6, "tags": {"name": "Cafe"}},
+            {"type": "way", "id": 2, "center": {"lat": 12.9, "lon": 77.6}, "tags": {"name": "Park"}},
+            {"type": "node", "id": 3, "lat": 12.9, "lon": 77.6, "tags": {}},             # no name
+            {"type": "node", "id": "x", "lat": 12.9, "lon": 77.6, "tags": {"name": "A"}},  # bad id
+            {"type": "node", "id": 5, "tags": {"name": "Nowhere"}}]                       # no position
+    assert [r["id"] for r in valid_rows(OverpassElement, rows)] == [1, 2]
+    assert valid_rows(NominatimRow, [{"lat": "12.97", "lon": "77.59", "name": "MTR"}, {"lat": "north"}])[0]["lat"] == 12.97
+    assert valid_rows(GeocodeRow, [{"lat": "95", "lon": "0"}]) == []
+    with pytest.raises(ValueError):
+        valid_rows(OverpassElement, {"error": "rate limited"})
+
+
+def test_search_hits():
+    hits = valid_rows(SearchHit, [{"title": "Jazz night", "url": "https://x.in/e", "snippet": None},
+                                  {"title": "No link", "url": "javascript:alert(1)"}, "junk"])
+    assert hits == [{"title": "Jazz night", "url": "https://x.in/e", "snippet": ""}]
+
+
+def test_data_files_meet_their_contracts():
+    import pathlib
+    root = pathlib.Path(__file__).parent.parent
+    curated = json.loads((root / "app/data/curated.json").read_text())
+    for city, rows in curated.items():
+        if city.startswith("_"):
+            continue
+        assert len(valid_rows(CuratedRow, rows)) == len(rows), city
+    cfg = PageConfig.model_validate(json.loads((root / "public/config.json").read_text()))
+    assert cfg.examples and cfg.loader
+
+
+def test_request_answers_are_bounded():
+    with pytest.raises(ValidationError):
+        _Req(text="x", answers={f"q{i}": "y" for i in range(7)})
+    with pytest.raises(ValidationError):
+        _Req(text="x", answers={"trip": "y" * 201})

@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, field
 
 import httpx
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -103,12 +104,12 @@ class LLMClient:
         if response.status_code >= 400:
             raise LLMError(f"Model returned HTTP {response.status_code}.")
         try:
-            data = response.json()
-            message = data["choices"][0]["message"]
-            content = message.get("content") or ""
-        except (ValueError, KeyError, IndexError) as exc:
+            from app.contracts import ChatResponse
+            envelope = ChatResponse.model_validate(response.json())
+            content = envelope.choices[0].message.get("content") or ""
+        except (ValueError, ValidationError) as exc:   # not JSON, or not the chat completions shape
             raise LLMError("Model reply was malformed.") from exc
-        usage = data.get("usage") or {}
+        usage = envelope.usage.model_dump(exclude_none=True) if envelope.usage else {}
         details = usage.get("prompt_tokens_details") or {}
         cached = int(details.get("cached_tokens") or usage.get("cached_tokens") or 0)
         self.usage.calls += 1

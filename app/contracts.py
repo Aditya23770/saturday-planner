@@ -162,6 +162,153 @@ class LeadOut(Contract):
     note: str = ""
 
 
+# ---------- raw answers from outside services and data files ----------
+# Each is checked where it enters. A whole answer that breaks its contract counts as that service failing,
+# so the usual fallback runs; one bad row inside a good answer is dropped and the rest are kept (valid_rows).
+
+def _num(value: Any) -> Any:
+    """Nominatim sends coordinates as strings."""
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return value
+    return value
+
+
+Lat = Annotated[float, BeforeValidator(_num), Field(ge=-90, le=90)]
+Lon = Annotated[float, BeforeValidator(_num), Field(ge=-180, le=180)]
+
+
+class ChatChoice(Contract):
+    message: dict
+
+
+class ChatUsage(Contract):
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    cached_tokens: int | None = None
+    prompt_tokens_details: dict | None = None
+
+
+class ChatResponse(Contract):
+    """The OpenAI-compatible envelope around a model answer."""
+    choices: Annotated[list[ChatChoice], Field(min_length=1)]
+    usage: ChatUsage | None = None
+
+    @model_validator(mode="after")
+    def _content(self):
+        content = self.choices[0].message.get("content")
+        if content is not None and not isinstance(content, str):
+            raise ValueError("choices[0].message.content must be text")
+        return self
+
+
+class OpenMeteoHourly(Contract):
+    time: Annotated[list[Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")]], Field(min_length=1)]
+    temperature_2m: list[float | None]
+    precipitation_probability: list[Annotated[float, Field(ge=0, le=100)] | None]
+    weather_code: list[int | None]
+
+    @model_validator(mode="after")
+    def _same_length(self):
+        n = len(self.time)
+        if any(len(x) != n for x in (self.temperature_2m, self.precipitation_probability, self.weather_code)):
+            raise ValueError("hourly series have different lengths")
+        return self
+
+
+class OpenMeteoOut(Contract):
+    hourly: OpenMeteoHourly
+
+
+class OverpassElement(Contract):
+    type: Literal["node", "way", "relation"]
+    id: int
+    lat: Lat | None = None
+    lon: Lon | None = None
+    center: dict | None = None
+    tags: dict[str, str] = {}
+
+    @model_validator(mode="after")
+    def _located_and_named(self):
+        c = self.center or {}
+        if (self.lat is None or self.lon is None) and not (isinstance(c.get("lat"), (int, float))
+                                                          and isinstance(c.get("lon"), (int, float))):
+            raise ValueError("no position")
+        if not self.tags.get("name", "").strip():
+            raise ValueError("no name")
+        return self
+
+
+class NominatimRow(Contract):
+    lat: Lat
+    lon: Lon
+    name: str = ""
+    category: str = "amenity"
+    type: str = ""
+    osm_type: Literal["node", "way", "relation"] = "node"
+    osm_id: int | None = None
+    extratags: dict | None = None
+    address: dict | None = None
+
+
+class GeocodeRow(Contract):
+    lat: Lat
+    lon: Lon
+
+
+class SearchHit(Contract):
+    """One web search result, whichever provider answered (Firecrawl, Tavily or the keyless fallback)."""
+    title: Annotated[str, Field(max_length=300)] = ""
+    url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
+    snippet: Annotated[str, BeforeValidator(lambda v: (v or "")[:600] if isinstance(v, str) or v is None else v)] = ""
+
+
+class CuratedRow(Contract):
+    id: Annotated[str, Field(pattern=r"^cur-[a-z0-9-]+$")]
+    name: Annotated[str, Field(min_length=1)]
+    category: Annotated[str, Field(min_length=1)]
+    lat: Lat | None = None
+    lon: Lon | None = None
+    area: str = ""
+    cost: Annotated[float, Field(ge=0)] | None = None
+    minutes: Annotated[int, Field(ge=10, le=300)] | None = None
+    indoor: bool | None = None
+    crowded: bool = False
+    veg: bool | None = None
+    note: str = ""
+    tags: StrList = []
+
+
+class ExampleItem(Contract):
+    label: Annotated[str, Field(min_length=1, max_length=40)]
+    text: Annotated[str, Field(min_length=1, max_length=400)]
+
+
+class PageConfig(Contract):
+    """public/config.json: what the page and the help reply read."""
+    examples: list[ExampleItem] = []
+    loader: StrList = []
+
+
+def valid_rows(contract, rows: Any, label: str = "") -> list[dict]:
+    """Keep the rows that meet the contract, drop the rest, and log how many were dropped."""
+    import logging
+    if not isinstance(rows, list):
+        raise ValueError(f"{label or contract.__name__}: expected a list, got {type(rows).__name__}")
+    out, dropped = [], 0
+    for row in rows:
+        try:
+            out.append(contract.model_validate(row).model_dump())
+        except ValidationError:
+            dropped += 1
+    if dropped:
+        logging.getLogger(__name__).info("%s: dropped %d of %d rows that broke the contract",
+                                         label or contract.__name__, dropped, len(rows))
+    return out
+
+
 # ---------- streamed events (what the browser and the evaluation read) ----------
 
 class StepEvent(Contract):

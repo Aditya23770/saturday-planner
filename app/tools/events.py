@@ -85,8 +85,10 @@ async def _firecrawl(query: str, sites: list[str], key: str, http: httpx.AsyncCl
         response = await http.post("https://api.firecrawl.dev/v1/search", headers=headers,
                                    json={"query": scoped, "limit": limit}, timeout=timeout)
     response.raise_for_status()
-    data = response.json().get("data")
+    body = response.json()
+    data = body.get("data") if isinstance(body, dict) else None
     rows = data.get("web", []) if isinstance(data, dict) else (data or [])
+    rows = [r for r in rows if isinstance(r, dict)]
     return [{"title": r.get("title", ""), "url": r.get("url", ""),
              "snippet": excerpt(r.get("markdown") or "") or r.get("description", "")} for r in rows]
 
@@ -116,7 +118,7 @@ async def _tavily(query: str, sites: list[str], key: str, http: httpx.AsyncClien
         "api_key": key, "query": query, "max_results": limit, "include_domains": sites})
     response.raise_for_status()
     return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
-            for r in response.json().get("results", [])]
+            for r in response.json().get("results", []) if isinstance(r, dict)]
 
 
 async def _keyless(query: str, limit: int) -> list[dict]:
@@ -147,7 +149,8 @@ async def search_events(city: str, interests: list[str], day: str, currency: str
     else:
         provider, call = "web search", lambda q: _keyless(q, limit)
     results = await asyncio.gather(*(call(q) for q in queries), return_exceptions=True)
-    rows = [r for batch in results if isinstance(batch, list) for r in batch]
+    from app.contracts import SearchHit, valid_rows
+    rows = [r for batch in results if isinstance(batch, list) for r in valid_rows(SearchHit, batch, provider)]
     if not rows and all(isinstance(b, Exception) for b in results):
         raise results[0]  # type: ignore[misc]
     cost, minutes, _ = typical("event", currency)

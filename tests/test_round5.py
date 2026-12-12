@@ -123,3 +123,12 @@ def test_getaways_respect_budget_and_time():
     p = Preferences(city="Bangalore", budget=3000, hours=10, trip="day_trip", interests=["walks"], start_time="07:30")
     for d in getaways.fitting("Bangalore", p):
         assert d["travel"] <= 3000 and d["drive_h"] <= getaways.DAY_TRIP_MAX_H
+
+
+def test_model_questions_are_ignored_when_budget_and_time_are_given(settings, world):
+    """Live bug: the model asked follow-up questions on complete messages such as '5 hours, 2500'."""
+    ask = [{"id": "vibe", "text": "What vibe?", "options": ["Calm", "Lively"]}]
+    fake = FakeLLM(parse={"city": "Bangalore", "budget": 2500, "hours": 5, "ask": ask, "energy": "low"})
+    events = run(PlanRequest(text="Bangalore, Saturday, 5 hours, 2500, pure vegetarian food only"), settings, world, fake)
+    assert not any(e["type"] == "clarify" for e in events)
+    assert any(e["type"] == "plan" for e in events)

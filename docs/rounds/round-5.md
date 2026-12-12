@@ -108,6 +108,15 @@ it enters and repaired there.
 - Every event the server streams is checked against its contract; a break is logged as an error
   rather than shown to the user.
 
+- After round 5 shipped, contracts were extended to every remaining boundary: the model's chat
+  completions envelope (`ChatResponse`), Open-Meteo's hourly series (`OpenMeteoOut`, equal lengths and
+  rain chances from 0 to 100), Overpass and Nominatim rows (`OverpassElement`, `NominatimRow`, a place
+  needs a name and a position), geocoding (`GeocodeRow`), web search results from any provider
+  (`SearchHit`, http links only), the curated places file (`CuratedRow`) and the page settings
+  (`PageConfig`). A whole answer that breaks its contract counts as that service failing, so the usual
+  fallback runs; one bad row is dropped and the rest are kept (`valid_rows`). Replies to quick
+  questions are bounded in the request (6 answers, 200 characters each).
+
 ### Robustness
 
 - Every list field the model returns is coerced (a number or a string becomes a list or is dropped).

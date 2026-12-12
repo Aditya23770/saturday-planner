@@ -13,6 +13,8 @@ from pathlib import Path
 
 import httpx
 
+from app.contracts import CuratedRow, NominatimRow, valid_rows
+
 from app.schemas import Candidate
 from app.tools.costs import typical
 from app.tools.geo import USER_AGENT, haversine_km
@@ -189,7 +191,9 @@ async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 
         r.raise_for_status()
         if "json" not in r.headers.get("content-type", "json"):
             raise ValueError("not JSON")
-        return r.json().get("elements", [])
+        from app.contracts import OverpassElement, valid_rows
+        body = r.json()
+        return valid_rows(OverpassElement, body.get("elements", []) if isinstance(body, dict) else body, "overpass")
 
     tasks = [asyncio.create_task(one(u)) for u in OVERPASS]
     error: Exception | None = None
@@ -225,7 +229,7 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
                 "q": term, "format": "jsonv2", "limit": 15, "bounded": 1, "viewbox": box,
                 "extratags": 1, "addressdetails": 1})
             r.raise_for_status()
-            rows = r.json()
+            rows = valid_rows(NominatimRow, r.json(), "nominatim")
         except Exception:
             continue
         for row in rows:
@@ -235,7 +239,7 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
             addr = row.get("address") or {}
             tags.setdefault("addr:suburb", addr.get("suburb") or addr.get("neighbourhood") or "")
             out.append({"type": row.get("osm_type", "node"), "id": row.get("osm_id"),
-                        "lat": float(row["lat"]), "lon": float(row["lon"]), "tags": tags})
+                        "lat": row["lat"], "lon": row["lon"], "tags": tags})
     if not out:
         raise RuntimeError("Nominatim returned nothing.")
     return out
@@ -246,10 +250,11 @@ def curated_places(city: str, currency: str) -> list[Candidate]:
         data = json.loads(CURATED_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    rows = data.get(city, [])
+    rows = valid_rows(CuratedRow, data.get(city, []) if isinstance(data, dict) else [], "curated")
     out = []
     for row in rows:
         cost, minutes, indoor = typical(row["category"], currency)
+        row = {k: v for k, v in row.items() if v is not None}
         out.append(Candidate(
             id=row["id"], name=row["name"], kind="food" if row["category"] in FOOD else "activity",
             category=row["category"], lat=row.get("lat"), lon=row.get("lon"), area=row.get("area", ""),
