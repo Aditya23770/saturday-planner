@@ -179,12 +179,16 @@
     const slot = el("div");
     wrap.append(slot);
     t.turn.insertBefore(wrap, t.trace);
-    const show = (i) => slot.replaceChildren(planCard(t, { ...e, plan: options[i] }, readOnly));
+    const show = (i) => slot.replaceChildren(planCard(t, { ...e, plan: options[i] }, readOnly, (np) => {
+      options[i] = np; show(i);
+      const tab = wrap.querySelectorAll(".option")[i];
+      if (tab) tab.querySelector("span").textContent = `${money(totalOf(np), e.currency)}, ${dur(np.total_minutes)}`;
+    }));
     show(0);
     if (!readOnly) history.push({ role: "assistant", text: `Plans: ${options.map((o) => o.label || o.title).join("; ")}` });
   }
 
-  function planCard(t, e, readOnly) {
+  function planCard(t, e, readOnly, onChange) {
     const p = e.plan, cur = e.currency, lim = Math.round(e.hours * 60);
     const card = el("article", { class: "plan" });
     const spend = totalOf(p);
@@ -206,7 +210,7 @@
           `stops ${money(p.total_cost, cur)}`].filter(Boolean).join(", ") + "." }),
         tr.note && el("p", { class: "hint", text: tr.note })));
     }
-    card.append(stopList(p, cur, readOnly, e));
+    card.append(stopList(p, cur, readOnly, e, onChange));
     (p.extra_days || []).forEach((d) => card.append(el("section", { class: "day-two" },
       el("h3", { text: d.title }), d.summary && el("p", { class: "plan-summary", text: d.summary }), stopList(d, cur, true, e))));
     if (p.backup) card.append(el("p", { class: "planb" }, el("strong", { text: "If it rains or a place is full: " }), p.backup));
@@ -241,7 +245,7 @@
     return card;
   }
 
-  function stopList(p, cur, readOnly, e) {
+  function stopList(p, cur, readOnly, e, onChange) {
     const list = el("ol", { class: "stops" });
     if (p.leave_by && p.stops.length) list.append(el("li", { class: "hop leave", text: `Leave by ${p.leave_by}. It's about ${p.first_leg_min} min to ${p.stops[0].title}.` }));
     p.stops.forEach((s, i) => {
@@ -255,12 +259,64 @@
         s.why && el("p", { class: "stop-why", text: s.why }));
       const extra = [];
       if (safeUrl(s.url)) extra.push(el("a", { href: s.url, target: "_blank", rel: "noopener", text: s.kind === "event" ? "Event page" : "Website" }));
-      if (!readOnly && !p.trip) extra.push(el("button", { type: "button", class: "link", text: "Swap", onclick: () => send({ text: `Swap ${s.title} for something else` }, `Swap ${s.title} for something else`) }));
+      const alts = (s.alternatives || []).filter((a) => a && a.id);
+      const canSwap = !readOnly && !p.trip && onChange && s.place && alts.length;
+      let picker = null;
+      if (!readOnly && !p.trip) {
+        extra.push(el("button", { type: "button", class: "link", text: "Swap", "aria-expanded": "false", onclick: (ev) => {
+          if (!canSwap) return send({ text: `Swap ${s.title} for something else` }, `Swap ${s.title} for something else`);
+          const open = ev.currentTarget.getAttribute("aria-expanded") === "true";
+          ev.currentTarget.setAttribute("aria-expanded", String(!open)); picker.hidden = open;
+        } }));
+        extra.push(el("button", { type: "button", class: "link", text: "Not for me", onclick: () => {
+          addAvoid(s.title);
+          if (canSwap) swapStop(p, i, alts[0], e, onChange, body);
+          else send({ text: `Swap ${s.title} for something else` }, `Not ${s.title}`);
+        } }));
+      }
       if (extra.length) body.append(el("p", { class: "stop-note" }, extra));
+      if (canSwap) {
+        picker = el("div", { class: "alts", hidden: "" }, el("p", { class: "hint", text: "Swap it for" }),
+          alts.map((a) => el("button", { type: "button", class: "alt", onclick: () => swapStop(p, i, a, e, onChange, body) },
+            el("strong", { text: a.name }),
+            el("span", { text: [a.area, a.category.replace(/_/g, " "), a.cost_pp > 0 ? `about ${money(a.cost_pp, cur)}${each}` : "free"].filter(Boolean).join(", ") }))));
+        body.append(picker);
+      }
       body.style.setProperty("--sky", skyFor(s.start));
       list.append(el("li", { class: "stop" }, el("div", { class: "stop-time" }, s.start, el("small", { text: s.end })), body));
     });
     return list;
+  }
+
+  // ---------- swap one stop: re-timed by the server with no model call ----------
+  const mins = (hhmm) => parseInt(hhmm.slice(0, 2), 10) * 60 + parseInt(hhmm.slice(3), 10);
+  async function swapStop(p, i, alt, e, onChange, body) {
+    body.classList.add("busy");
+    const old = p.stops[i];
+    const stops = p.stops.map((s, k) => {
+      const place = k === i ? alt : s.place;
+      const alternatives = (k === i ? [...(s.alternatives || []).filter((a) => a.id !== alt.id), s.place] : (s.alternatives || [])).slice(0, 3);
+      const minutes = k === i ? Math.max(30, Math.min(alt.duration_min || 60, mins(s.end) - mins(s.start) + 30)) : mins(s.end) - mins(s.start);
+      return { place, minutes: Math.max(10, minutes), why: k === i ? "" : s.why, alternatives };
+    });
+    try {
+      const res = await fetch("/api/reschedule", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prefs: e.prefs || {}, city: (e.prefs && e.prefs.city) || "", stops }) });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || "That swap didn't work. Try again.");
+      const np = out.plan;
+      const rename = (x) => (x || "").split(old.title).join(alt.name);
+      onChange({ ...p, stops: np.stops, total_cost: np.total_cost, total_minutes: np.total_minutes, issues: np.issues,
+                 summary: rename(p.summary), backup: rename(p.backup), leave_by: "" });
+    } catch (err) {
+      body.classList.remove("busy");
+      body.append(el("p", { class: "say error", text: err.message }));
+    }
+  }
+  const AVOID_KEY = "saunter.avoid";
+  const loadAvoid = () => { try { return JSON.parse(localStorage.getItem(AVOID_KEY)) || []; } catch { return []; } };
+  function addAvoid(name) {
+    try { localStorage.setItem(AVOID_KEY, JSON.stringify([name, ...loadAvoid().filter((n) => n !== name)].slice(0, 30))); } catch {}
   }
 
   // ---------- saved plans: kept in this browser only ----------
@@ -269,11 +325,18 @@
   const storeSaved = (list) => { try { localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, 6))); } catch {} };
   function savePlan(e, ask) {
     const p = e.plan, item = { id: Date.now(), ask, title: p.title || "Your day", day: p.day_label || "",
-      e: { plan: p, currency: e.currency, budget: e.budget, hours: e.hours, date: e.date || e.prefs?.date || "" } };
+      e: { plan: p, currency: e.currency, budget: e.budget, hours: e.hours, date: e.date || e.prefs?.date || "",
+           city: e.prefs?.city || "" } };
     storeSaved([item, ...loadSaved().filter((x) => !(x.title === item.title && x.day === item.day))]);
   }
   function renderSaved() {
     hello.querySelector(".saved")?.remove();
+    hello.querySelector(".hidden-places")?.remove();
+    const avoid = loadAvoid();
+    if (avoid.length) hello.append(el("p", { class: "hidden-places hint" },
+      `${avoid.length} place${avoid.length > 1 ? "s" : ""} you said weren't for you won't come up again. `,
+      el("button", { type: "button", class: "link", text: "Show them again", onclick: () => {
+        try { localStorage.removeItem(AVOID_KEY); } catch {} renderSaved(); } })));
     const list = loadSaved();
     if (!list.length) return;
     hello.append(el("section", { class: "saved" }, el("h2", { text: "Saved plans" }),
@@ -288,8 +351,27 @@
     const turn = el("section", { class: "msg bot" }, el("p", { class: "say", text: `Your saved plan for ${x.day || "the day"}.` }));
     const trace = el("span"); turn.append(trace); thread.append(turn);
     renderPlan({ turn, trace }, x.e, true);
-    if (x.ask) turn.append(el("div", { class: "suggest" }, el("button", { type: "button", class: "primary", text: "Plan this again",
-      onclick: () => send({ text: x.ask, day: "" }, "Plan this again") })));
+    const actions = el("div", { class: "suggest" });
+    const stops = (x.e.plan.stops || []).filter((s) => s.place);
+    if (x.e.city && x.e.date && stops.length === x.e.plan.stops.length) {
+      const result = el("div", { class: "recheck", "aria-live": "polite" });
+      actions.append(el("button", { type: "button", class: "pill", text: "Check again", onclick: async (ev) => {
+        ev.currentTarget.disabled = true; ev.currentTarget.textContent = "Checking…";
+        try {
+          const res = await fetch("/api/recheck", { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ city: x.e.city, date: x.e.date, stops: stops.map((s) => ({ place: s.place, start: s.start, end: s.end })) }) });
+          const out = await res.json();
+          if (!res.ok) throw new Error(out.error || "Couldn't check right now.");
+          result.replaceChildren(el("p", { class: out.ok ? "say" : "say warn", text: out.ok ? `Still looks good. ${out.weather}` : out.weather }),
+            out.notes.length ? el("ul", {}, out.notes.map((n) => el("li", { text: n }))) : null);
+        } catch (err) { result.replaceChildren(el("p", { class: "say error", text: err.message })); }
+        ev.target.textContent = "Check again"; ev.target.disabled = false;
+      } }));
+      turn.append(result);
+    }
+    if (x.ask) actions.append(el("button", { type: "button", class: "primary", text: "Plan this again",
+      onclick: () => send({ text: x.ask, day: "" }, "Plan this again") }));
+    if (actions.childElementCount) turn.append(actions);
   }
 
   function meter(label, value, ratio) {
@@ -311,7 +393,9 @@
   const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
   async function pipe(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
   async function shareUrl(e) {
-    const data = new TextEncoder().encode(JSON.stringify({ plan: e.plan, currency: e.currency, budget: e.budget, hours: e.hours, date: e.date || e.prefs?.date || "" }));
+    // a shared link carries what the reader sees, not the swap data, so it stays short
+    const plan = { ...e.plan, stops: e.plan.stops.map(({ place, alternatives, ...s }) => s) };
+    const data = new TextEncoder().encode(JSON.stringify({ plan, currency: e.currency, budget: e.budget, hours: e.hours, date: e.date || e.prefs?.date || "" }));
     const packed = "CompressionStream" in window ? "z" + b64(await pipe(data, new CompressionStream("deflate-raw"))) : "j" + b64(data);
     return `${location.origin}/#p=${packed}`;
   }
@@ -343,7 +427,7 @@
   async function send(fields, shown) {
     if (busy && controller) controller.abort();
     controller = new AbortController(); busy = true; note("");
-    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-4) };
+    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-4), avoid: loadAvoid() };
     history.push({ role: "user", text: (fields.text || shown || "").slice(0, 400) });
     const t = newTurn(shown || fields.text);
     t.ask = body.text;

@@ -24,6 +24,7 @@ class PlanRequest(BaseModel):
     occasion: str = Field("", max_length=60)     # "date", "friends", "family", "solo reset", "visitor"
     history: list["Turn"] = Field(default_factory=list, max_length=6)  # the last few turns, newest last
     previous: "PreviousPlan | None" = None       # the plan on screen, for follow-up edits
+    avoid: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=30)  # "not for me" places
 
     @field_validator("interests", "constraints")
     @classmethod
@@ -119,6 +120,8 @@ class Stop(BaseModel):
     map_url: str = ""
     source: str = ""
     url: str = ""
+    place: "Candidate | None" = None      # the place's own data, so a swap can be re-timed without memory
+    alternatives: list["Candidate"] = Field(default_factory=list, max_length=3)   # what Swap offers
 
 
 class Issue(BaseModel):

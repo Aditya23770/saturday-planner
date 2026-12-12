@@ -6,6 +6,7 @@ import logging
 import random
 import time
 from collections import defaultdict, deque
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -15,10 +16,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from app import agent, ratelimit
-from app.contracts import PageConfig, check_event
+from app.contracts import PageConfig, RecheckRequest, RescheduleRequest, check_event
 from app.config import load_settings
 from app.llm import LLMClient
-from app.schemas import PlanRequest
+from app.schemas import PlanRequest, Preferences
+from app.tools import planning, recheck
 
 logger = logging.getLogger(__name__)
 
@@ -108,18 +110,48 @@ async def diag(request: Request) -> dict:
     return out
 
 
-@app.post("/api/plan")
-async def plan(req: PlanRequest, request: Request):
+async def _over_limit(request: Request) -> JSONResponse | None:
+    """The per-IP limits every endpoint that does work shares."""
     settings = load_settings()
-    ip = _client_ip(request)
     async with httpx.AsyncClient() as http:
-        hit = await ratelimit.check(ip, settings.rate_limit_per_minute, settings.rate_limit_per_day, http)
+        hit = await ratelimit.check(_client_ip(request), settings.rate_limit_per_minute, settings.rate_limit_per_day, http)
     if hit == "minute":
         return JSONResponse({"error": "That's a lot of questions in a minute. Give it a moment and try again."},
                             status_code=429, headers={"Retry-After": "60"})
     if hit == "day":
         return JSONResponse({"error": "You've reached today's limit. Come back tomorrow for more plans."},
                             status_code=429)
+    return None
+
+
+@app.post("/api/reschedule")
+async def reschedule(req: RescheduleRequest, request: Request):
+    """Swap: re-time the stops as given, with travel, costs and checks. No model call."""
+    if (limited := await _over_limit(request)) is not None:
+        return limited
+    try:
+        prefs = Preferences.model_validate(req.prefs)
+    except ValidationError:
+        return JSONResponse({"error": "That plan can't be changed any more. Plan it again."}, status_code=422)
+    plan = planning.reschedule(prefs, [(s.place, s.minutes, s.why) for s in req.stops], req.city,
+                               [s.alternatives for s in req.stops])
+    return {"plan": plan.model_dump()}
+
+
+@app.post("/api/recheck")
+async def recheck_plan(req: RecheckRequest, request: Request):
+    """Check again: fresh weather and opening hours for a saved plan's day. No model call."""
+    if (limited := await _over_limit(request)) is not None:
+        return limited
+    async with httpx.AsyncClient(follow_redirects=True) as http:
+        return await recheck.recheck(req, http, date.today())
+
+
+@app.post("/api/plan")
+async def plan(req: PlanRequest, request: Request):
+    settings = load_settings()
+    if (limited := await _over_limit(request)) is not None:
+        return limited
     if not (req.text.strip() or req.city or req.interests or req.mood or req.answers):
         return JSONResponse({"error": "Tell me a little about your day first."}, status_code=400)
 

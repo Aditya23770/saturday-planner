@@ -36,7 +36,21 @@ def _cap(n: int):
     return lambda v: v[:n] if isinstance(v, list) else v
 
 
-StrList = Annotated[list[Annotated[str, Field(max_length=200)]], BeforeValidator(_list)]
+def _trim(n: int):
+    """Prose that runs long is cut at a word boundary: a too-long sentence is not worth a repair call."""
+    def f(value: Any) -> Any:
+        if isinstance(value, str) and len(value.strip()) > n:
+            cut = value.strip()[:n]
+            return (cut.rsplit(" ", 1)[0] if " " in cut[n // 2:] else cut).rstrip(" ,;:")
+        return value
+    return f
+
+
+def Text(n: int, min_length: int = 0):
+    return Annotated[str, BeforeValidator(_trim(n)), Field(min_length=min_length, max_length=n)]
+
+
+StrList = Annotated[list[Text(200)], BeforeValidator(_list)]
 HHMM = Annotated[Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] | None, BeforeValidator(_blank_none)]
 
 
@@ -48,7 +62,7 @@ class Contract(BaseModel):
 
 class AskOut(Contract):
     id: Annotated[str, Field(min_length=1, max_length=30)]
-    text: Annotated[str, Field(min_length=3, max_length=160)]
+    text: Text(160, 3)
     options: Annotated[StrList, Field(min_length=2, max_length=4), BeforeValidator(_cap(4))]
 
 
@@ -57,8 +71,8 @@ class RouterOut(Contract):
     safety: Annotated[Literal["ok", "injection", "unsafe"], BeforeValidator(_lower)] = "ok"
     scope: Annotated[Literal["in", "partial", "out"], BeforeValidator(_lower)] = "in"
     intent: Annotated[Literal["plan", "edit", "help", "chat"], BeforeValidator(_lower)] = "plan"
-    reply: Annotated[str, Field(max_length=600)] = ""
-    edit: Annotated[str, Field(max_length=200)] = ""
+    reply: Text(600) = ""
+    edit: Text(200) = ""
     kids: bool | None = None
     people: Annotated[int | None, Field(ge=1, le=60)] = None
     occasion: Annotated[Annotated[str, Field(max_length=60)] | None, BeforeValidator(_blank_none)] = None
@@ -80,33 +94,33 @@ class RouterOut(Contract):
     web_pages: Annotated[int | None, Field(ge=0, le=3)] = None
     trip: Annotated[Literal["city", "day_trip", "weekend"] | None, BeforeValidator(_lower), BeforeValidator(_blank_none)] = None
     ask: Annotated[list[AskOut], BeforeValidator(_list), BeforeValidator(_cap(3))] = []
-    status: Annotated[str, Field(max_length=120)] = ""
+    status: Text(120) = ""
 
 
 class PickRow(Contract):
     id: Annotated[str, Field(min_length=1, max_length=40)]
-    why: Annotated[str, Field(max_length=300)] = ""
+    why: Text(300) = ""
 
 
 class PickOut(Contract):
     """Trip turn: which destinations to compare."""
-    status: Annotated[str, Field(max_length=120)] = ""
+    status: Text(120) = ""
     picks: Annotated[list[PickRow], BeforeValidator(_list), BeforeValidator(_cap(3)), Field(min_length=1)]
 
 
 class StopOut(Contract):
     id: Annotated[str, Field(min_length=1, max_length=80)]
     minutes: Annotated[int, Field(ge=10, le=300)]
-    why: Annotated[str, Field(max_length=500)] = ""
+    why: Text(500) = ""
 
 
 class OptionOut(Contract):
-    label: Annotated[str, Field(max_length=60)] = ""
-    title: Annotated[str, Field(max_length=120)] = ""
-    summary: Annotated[str, Field(max_length=600)] = ""
+    label: Text(60) = ""
+    title: Text(120) = ""
+    summary: Text(600) = ""
     stops: Annotated[list[StopOut], Field(min_length=1, max_length=6)]
     tradeoffs: Annotated[StrList, BeforeValidator(_cap(4))] = []
-    backup: Annotated[str, Field(max_length=400)] = ""
+    backup: Text(400) = ""
 
 
 class ComposeOut(Contract):
@@ -386,3 +400,48 @@ def errors_text(exc: ValidationError, limit: int = 6) -> str:
         where = ".".join(str(p) for p in err["loc"]) or "(top level)"
         rows.append(f"{where}: {re.sub(r'\\s+', ' ', err['msg'])}")
     return "; ".join(rows)
+
+
+# ---------- requests for instant changes (round 6) ----------
+# The browser sends back places the server itself produced, so these are strict: anything else is a 422.
+
+from app.schemas import Candidate  # noqa: E402  (schemas import nothing from here)
+
+Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+
+
+class RescheduleStop(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    place: Candidate
+    minutes: Annotated[int, Field(ge=10, le=300)]
+    why: Text(300) = ""
+    alternatives: Annotated[list[Candidate], Field(max_length=3)] = []
+
+
+class RescheduleRequest(BaseModel):
+    """Swap: the stops in order, as they should be after the change."""
+    model_config = ConfigDict(extra="ignore")
+    prefs: dict
+    city: Annotated[str, Field(min_length=1, max_length=80)]
+    stops: Annotated[list[RescheduleStop], Field(min_length=1, max_length=6)]
+
+
+class RecheckStop(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    place: Candidate
+    start: Clock
+    end: Clock
+
+
+class RecheckRequest(BaseModel):
+    """Check again: a saved plan's city, day and stops."""
+    model_config = ConfigDict(extra="ignore")
+    city: Annotated[str, Field(min_length=1, max_length=80)]
+    date: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+    stops: Annotated[list[RecheckStop], Field(min_length=1, max_length=8)]
+
+
+class RecheckOut(Contract):
+    ok: bool
+    weather: str
+    notes: Annotated[list[Text(200)], Field(max_length=10)] = []

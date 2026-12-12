@@ -15,6 +15,8 @@ Live: https://saturday-planner-pi.vercel.app
 - **Is useful on the day.** Each stop shows when it closes, and the plan tells you when to leave home if you share your location. You can share a plan as a link, add it to your calendar, or save it in your browser and plan it again next week.
 - **Asks quick questions when they matter.** Up to three short questions with tap answers, written for the message: for a long day it asks whether to stay in the city, take a day trip up to 3 hours away, or go away for the weekend.
 - **Gives real choices.** Up to three itineraries side by side, each within your budget and time, with a different mix of places. A day trip or weekend counts the drive and the stay in the total, and a weekend gets a second day.
+- **Changes one thing in a second.** Every stop has Swap, with up to three nearby places that fit what is left of the budget; picking one re-times the plan at once with no model call. "Not for me" swaps a stop and keeps that place out of later plans, remembered in your browser only.
+- **Checks a saved plan on the day.** "Check again" reads the latest forecast and opening hours for the plan's day and says what no longer works.
 - **Never breaks on a bad model answer.** Every model answer, tool result and streamed event has a strict Pydantic contract. The model sees the schema in its prompt, a broken answer is sent back with the errors for up to 2 repairs, and if it is still broken the rule-based planner takes over.
 - **Stays in scope.** It refuses prompt injection, explains what it can do for anything off topic, and limits each IP address to 10 questions a minute and 100 a day.
 
@@ -30,6 +32,7 @@ message ──> router (1 model call) ──> preferences ──> weather ┐
 
 - FastAPI on Vercel, one streaming endpoint (`POST /api/plan`) that sends newline-delimited JSON events, so the page shows each step as it happens.
 - Any OpenAI-compatible model, set by environment variables. Two calls a plan (three for a trip), JSON mode and low reasoning effort, each answer validated against a contract in `app/contracts.py`.
+- Two instant endpoints, `POST /api/reschedule` (swap) and `POST /api/recheck` (check again), reuse the same timing and checking code with no model call.
 - While it works, the page shows one animated line with what it is doing now, and the line goes away when the answer arrives.
 - No framework on the front end: one HTML file, one script, one stylesheet.
 
@@ -52,7 +55,7 @@ Open http://localhost:8000. Without a model key it still plans, using the rule-b
 pytest                                   # unit and flow tests; every outside service is faked
 python benchmarks/run_evals.py           # guardrail routing and plan checks, offline
 python benchmarks/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
-python benchmarks/regression.py          # 31-question regression set, offline
+python benchmarks/regression.py          # 32-question regression set, offline
 python benchmarks/regression.py --url https://saturday-planner-pi.vercel.app --json report.json   # live, paced under the rate limit
 ```
 
