@@ -40,6 +40,55 @@ async def saturday_forecast(lat: float, lon: float, day: date, http: httpx.Async
     return {"date": day.isoformat(), "hours": hours}
 
 
+async def range_forecast(lat: float, lon: float, first: date, last: date, http: httpx.AsyncClient) -> dict[str, dict]:
+    """One call for a span of days, split into the same per-day shape saturday_forecast returns."""
+    response = await http.get(
+        "https://api.open-meteo.com/v1/forecast",
+        params={
+            "latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "timezone": "auto",
+            "hourly": "temperature_2m,precipitation_probability,weather_code",
+            "start_date": first.isoformat(), "end_date": last.isoformat(),
+        },
+        timeout=6,
+    )
+    response.raise_for_status()
+    hourly = response.json()["hourly"]
+    days: dict[str, dict] = {}
+    for t, temp, prob, code in zip(hourly["time"], hourly["temperature_2m"],
+                                   hourly["precipitation_probability"], hourly["weather_code"]):
+        days.setdefault(t[:10], {"date": t[:10], "hours": []})["hours"].append(
+            {"hour": _hour(t), "temp": temp, "rain_prob": prob or 0, "code": code})
+    return days
+
+
+def score_day(summary: dict, events_that_day: int = 0) -> tuple[int, str]:
+    """How good a day looks for being out, and the one reason that matters most."""
+    score, reasons = 100, []
+    risk = summary.get("rain_risk", "unknown")
+    if risk == "high":
+        score -= 40
+        reasons.append(f"rain likely ({summary.get('max_rain_prob', 0)}%)")
+    elif risk == "some":
+        score -= 15
+        reasons.append(f"some chance of rain ({summary.get('max_rain_prob', 0)}%)")
+    elif risk == "low":
+        reasons.append("dry")
+    temps = summary.get("temps") or []
+    if temps and max(temps) > 35:
+        score -= 10
+        reasons.append(f"hot, up to {max(temps):.0f}°C")
+    elif temps and min(temps) < 8:
+        score -= 10
+        reasons.append(f"cold, down to {min(temps):.0f}°C")
+    if events_that_day:
+        score += min(15, 5 * events_that_day)
+        reasons.append(f"{events_that_day} event{'s' if events_that_day > 1 else ''} found")
+    if risk == "unknown":
+        reasons.append("no forecast yet")
+    text = ", ".join(reasons) or "looks fine"
+    return score, text[0].upper() + text[1:]
+
+
 def summarise(forecast: dict | None, start_hour: int, hours: float) -> dict:
     """Rain risk and temperature inside the planned window, plus which hours to keep indoors."""
     if not forecast or not forecast.get("hours"):
@@ -58,4 +107,4 @@ def summarise(forecast: dict | None, start_hour: int, hours: float) -> dict:
         "low": f"Dry ({top}% rain chance), {t}. Good for being outside.",
     }[risk]
     return {"known": True, "text": text, "rainy_hours": rainy, "rain_risk": risk, "max_rain_prob": top,
-            "date": forecast.get("date")}
+            "date": forecast.get("date"), "temps": temps}

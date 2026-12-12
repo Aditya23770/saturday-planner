@@ -151,7 +151,7 @@
     return lines.join("\n");
   }
 
-  function renderPlan(t, e) {
+  function renderPlan(t, e, readOnly = false) {
     const p = e.plan, cur = e.currency, lim = Math.round(e.hours * 60);
     const card = el("article", { class: "plan" });
     if (e.note) card.append(el("p", { class: "say", text: e.note }));
@@ -175,7 +175,7 @@
       const extra = [];
       if (safeUrl(s.url)) extra.push(el("a", { href: s.url, target: "_blank", rel: "noopener", text: s.kind === "event" ? "Event page" : "Website" }));
       if (s.source && s.source !== "OpenStreetMap") extra.push(el("span", { text: `From ${s.source}` }));
-      extra.push(el("button", { type: "button", class: "link", text: "Swap", onclick: () => send({ text: `Swap ${s.title} for something else` }, `Swap ${s.title} for something else`) }));
+      if (!readOnly) extra.push(el("button", { type: "button", class: "link", text: "Swap", onclick: () => send({ text: `Swap ${s.title} for something else` }, `Swap ${s.title} for something else`) }));
       body.append(el("p", { class: "stop-note" }, extra));
       body.style.setProperty("--sky", skyFor(s.start));
       list.append(el("li", { class: "stop" }, el("div", { class: "stop-time" }, s.start, el("small", { text: s.end })), body));
@@ -191,12 +191,18 @@
     if ((p.sources || []).length) notes.append(el("p", { class: "sources", text: p.sources.join(". ") + "." }));
     card.append(notes);
 
-    const share = el("button", { type: "button", class: "pill", text: "Copy plan", onclick: async (ev) => {
-      const txt = planText(e);
-      try { if (navigator.share && matchMedia("(hover: none)").matches) await navigator.share({ title: p.title, text: txt }); else { await navigator.clipboard.writeText(txt); ev.target.textContent = "Copied"; } } catch {}
+    const share = el("button", { type: "button", class: "pill", text: "Share", onclick: async (ev) => {
+      const url = await shareUrl(e);
+      try {
+        if (navigator.share && matchMedia("(hover: none)").matches) await navigator.share({ title: p.title, text: planText(e), url });
+        else { await navigator.clipboard.writeText(url); ev.target.textContent = "Link copied"; }
+      } catch {}
     } });
-    card.append(el("div", { class: "suggest" }, share, (config.quick_edits || []).map((q) => el("button", { type: "button", class: "pill", text: q, onclick: () => send({ text: q }, q) }))));
+    const cal = el("button", { type: "button", class: "pill", text: "Add to calendar", onclick: () => downloadIcs(e) });
+    card.append(el("div", { class: "suggest" }, share, cal,
+      readOnly ? [] : (config.quick_edits || []).map((q) => el("button", { type: "button", class: "pill", text: q, onclick: () => send({ text: q }, q) }))));
     t.turn.insertBefore(card, t.trace);
+    if (readOnly) return;
 
     previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title) };
     history.push({ role: "assistant", text: `Plan: ${p.stops.map((s) => s.title).join(", ")}` });
@@ -206,6 +212,42 @@
   function meter(label, value, ratio) {
     return el("div", { class: "meter" }, el("div", { class: "meter-top" }, el("span", { text: label }), el("strong", { text: value })),
       el("div", { class: "track" }, el("i", { style: `width:${Math.min(100, ratio * 100)}%`, class: ratio > 1.02 ? "over" : "" })));
+  }
+
+  function renderDays(t, e) {
+    const box = el("div", { class: "days" }, el("p", { class: "say", text: e.text }),
+      el("div", { class: "day-row" }, e.days.map((d) => el("button", {
+        type: "button", class: "day" + (d.picked ? " picked" : ""), "aria-pressed": String(!!d.picked),
+        onclick: () => { if (!d.picked) send({ text: t.ask, day: d.date, previous: null }, `${d.label} instead`); },
+      }, el("strong", { text: d.label.replace(/^(Today|Tomorrow), /, "$1, ") }), el("span", { text: d.reason })))));
+    t.turn.insertBefore(box, t.trace);
+  }
+
+  // ---------- share and calendar: nothing leaves the browser except what the user sends ----------
+  const b64 = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  async function pipe(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
+  async function shareUrl(e) {
+    const data = new TextEncoder().encode(JSON.stringify({ plan: e.plan, currency: e.currency, budget: e.budget, hours: e.hours, date: e.date || e.prefs?.date || "" }));
+    const packed = "CompressionStream" in window ? "z" + b64(await pipe(data, new CompressionStream("deflate-raw"))) : "j" + b64(data);
+    return `${location.origin}/#p=${packed}`;
+  }
+  async function readShared(hash) {
+    const raw = hash.slice(3), bytes = unb64(raw.slice(1));
+    const json = raw[0] === "z" ? await pipe(bytes, new DecompressionStream("deflate-raw")) : bytes;
+    return JSON.parse(new TextDecoder().decode(json));
+  }
+  function downloadIcs(e) {
+    const p = e.plan, day = (e.date || e.prefs?.date || new Date().toISOString().slice(0, 10)).replace(/-/g, "");
+    const esc = (x) => String(x || "").replace(/[\\;,]/g, (m) => "\\" + m).replace(/\n/g, "\\n");
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Saunter//Day plan//EN"];
+    p.stops.forEach((s, i) => lines.push("BEGIN:VEVENT", `UID:${day}-${i}-${s.candidate_id}@saunter`, `DTSTAMP:${stamp}`,
+      `DTSTART:${day}T${s.start.replace(":", "")}00`, `DTEND:${day}T${s.end.replace(":", "")}00`,
+      `SUMMARY:${esc(s.title)}`, `DESCRIPTION:${esc(s.why)}`, `LOCATION:${esc(s.area)}`, ...(safeUrl(s.map_url) ? [`URL:${s.map_url}`] : []), "END:VEVENT"));
+    lines.push("END:VCALENDAR");
+    const a = el("a", { href: URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/calendar" })), download: "day-plan.ics" });
+    document.body.append(a); a.click(); a.remove();
   }
 
   function renderLeads(t, list) {
@@ -218,9 +260,10 @@
   async function send(fields, shown) {
     if (busy && controller) controller.abort();
     controller = new AbortController(); busy = true; note("");
-    const body = { ...readForm(), text: "", ...fields, history: history.slice(-4), previous };
+    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-4) };
     history.push({ role: "user", text: (fields.text || shown || "").slice(0, 400) });
     const t = newTurn(shown || fields.text);
+    t.ask = body.text;
     try {
       const res = await fetch("/api/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal });
       if (!res.ok) {
@@ -256,6 +299,7 @@
     else if (e.type === "reply") renderReply(t, e);
     else if (e.type === "clarify") renderClarify(t, e.questions, body);
     else if (e.type === "leads") renderLeads(t, e.events);
+    else if (e.type === "days") renderDays(t, e);
     else if (e.type === "error") { t.turn.insertBefore(el("p", { class: "say error", text: e.message }), t.trace); }
   }
 
@@ -272,6 +316,15 @@
       box.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false"));
       e.currentTarget.setAttribute("aria-pressed", String(on)); occasion = on ? o.toLowerCase() : "";
     } })));
+  }
+  if (location.hash.startsWith("#p=")) {
+    readShared(location.hash).then((e) => {
+      app.dataset.state = "chat"; hello.remove();
+      const turn = el("section", { class: "msg bot" }, el("p", { class: "say", text: "Someone shared this plan with you." }));
+      const trace = el("span"); turn.append(trace); thread.append(turn);
+      renderPlan({ turn, trace }, e, true);
+      turn.append(el("div", { class: "suggest" }, el("button", { type: "button", class: "primary", text: "Plan my own day", onclick: () => { location.hash = ""; location.reload(); } })));
+    }).catch(() => note("That shared link looks incomplete. Ask for it again, or plan your own day."));
   }
   fetch("/config.json").then((r) => r.json()).then((c) => {
     config = { ...config, ...c, loader: shuffle(c.loader || config.loader) };

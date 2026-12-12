@@ -66,6 +66,7 @@ class Preferences(BaseModel):
     other_constraints: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)   # defaults we filled in, shown to the user
     search_queries: list[str] = Field(default_factory=list)  # what the parser wants searched on the web
+    range: list[str] = Field(default_factory=list)  # ISO days to compare before planning; empty for one day
     web_pages: int | None = None  # 0..3 pages of fresh web context the model asked for; None means the default
 
 

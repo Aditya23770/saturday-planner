@@ -54,6 +54,13 @@ def build_queries(city: str, interests: list[str], day: str, extra: list[str]) -
 
 def _human_day(day: str) -> str:
     from datetime import date
+    if ".." in day:   # a span of days: "19 to 21 December 2026"
+        try:
+            a, b = (date.fromisoformat(x) for x in day.split(".."))
+            return f"{a.day} to {b.day} {b.strftime('%B %Y')}" if a.month == b.month else \
+                f"{a.day} {a.strftime('%B')} to {b.day} {b.strftime('%B %Y')}"
+        except ValueError:
+            return "this weekend"
     try:
         d = date.fromisoformat(day)
     except ValueError:

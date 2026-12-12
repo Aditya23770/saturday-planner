@@ -147,6 +147,53 @@ def parse_day(text: str, today: date) -> date | None:
     return None
 
 
+HORIZON_DAYS = 15   # Open-Meteo forecasts about 16 days ahead
+DATE_RE = r"(\d{1,2})(?:st|nd|rd|th)?\s*(" + "|".join(MONTHS) + r")?[a-z]*"
+
+
+def parse_range(text: str, today: date) -> list[date]:
+    """Days to compare when the message names a span: "this weekend", "sat or sun", "20 to 24 Dec".
+    Returns two to seven days inside the forecast horizon, or [] for a single day or none."""
+    low = (text or "").lower()
+    days: list[date] = []
+    sat = today + timedelta(days=(5 - today.weekday()) % 7)
+    if re.search(r"\bnext weekend\b", low):
+        nxt = sat if today.weekday() == 6 else sat + timedelta(days=7)   # on a Sunday, next weekend is the coming one
+        days = [nxt, nxt + timedelta(days=1)]
+    elif re.search(r"\b(this weekend|the weekend|over the weekend|weekend)\b", low):
+        days = [d for d in (sat - timedelta(days=1) if today.weekday() == 6 else sat, sat + timedelta(days=1))
+                if d >= today] if today.weekday() != 6 else [today]
+        if today.weekday() == 6:
+            days = [today]
+    elif re.search(r"\b(this week|next few days|next 7 days|coming week|any ?day this week|sometime this week)\b", low):
+        days = [today + timedelta(days=i) for i in range(7)]
+    elif re.search(r"\bnext week\b", low) and not re.search(r"\bnext week(end)?\s+on\b", low):
+        monday = today + timedelta(days=7 - today.weekday())
+        days = [monday + timedelta(days=i) for i in range(7)]
+    else:
+        named = [i for i, n in enumerate(WEEKDAYS) if re.search(r"\b" + n + r"\b", low)]
+        if len(named) < 2:   # short names count only in pairs ("sat or sun"), since "sun" alone is often the weather
+            short = [i for i, n in enumerate(WEEKDAYS) if re.search(r"\b" + n[:3] + r"(s|r|rs)?\b", low)]
+            named = short if len(short) >= 2 else named
+        m = re.search(r"(?:between|from)?\s*\b" + DATE_RE + r"\s*(?:to|till|until|and|-|–)\s*" + DATE_RE, low)
+        if m and (m.group(2) or m.group(4)):
+            mon = (m.group(2) or m.group(4))[:3]
+            a = parse_day(f"{m.group(1)} {mon}", today)
+            b = parse_day(f"{m.group(3)} {(m.group(4) or mon)[:3]}", today)
+            if a and b and a <= b:
+                days = [a + timedelta(days=i) for i in range((b - a).days + 1)]
+        elif len(named) >= 2 and re.search(r"\b(or|and|to|between|-)\b", low):
+            first, last = named[0], named[-1]
+            if re.search(r"\b(to|between|till|until|-)\b", low) and len(named) == 2:
+                start = today + timedelta(days=(first - today.weekday()) % 7)
+                span = (last - first) % 7
+                days = [start + timedelta(days=i) for i in range(span + 1)]
+            else:
+                days = sorted(today + timedelta(days=(i - today.weekday()) % 7) for i in named)
+    days = [d for d in days if today <= d <= today + timedelta(days=HORIZON_DAYS)][:7]
+    return days if len(days) >= 2 else []
+
+
 def day_label(day: date, today: date) -> str:
     base = f"{WEEKDAYS[day.weekday()].title()} {day.day} {MONTHS[day.month - 1].title()}"
     if day == today:
@@ -325,6 +372,11 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         or parse_day(req.text, today)
     if plan_day is None and b.date:
         plan_day = date.fromisoformat(b.date)
+    # a span ("this weekend", "20 to 24 Dec") is compared day by day later; a day picked in the UI pins it
+    span = [] if (answers.get("day") or req.day) else (parse_range(req.text, today)
+                                                       or parse_range(mval("day", str) or "", today))
+    if span:
+        plan_day = span[0]
     assumed_day = plan_day is None
     if plan_day is None or plan_day < today:
         plan_day = today + timedelta(days=(5 - today.weekday()) % 7)
@@ -354,6 +406,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         other_constraints=([c for c in (m.get("other_constraints") or []) if isinstance(c, str)] or b.other_constraints)[:4],
         search_queries=[q for q in (m.get("search_queries") or []) if isinstance(q, str)][:2],
         web_pages=_pages(m.get("web_pages")),
+        range=[d.isoformat() for d in span],
     )
     if prefs.vegan:
         prefs.vegetarian = True

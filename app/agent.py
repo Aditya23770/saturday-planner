@@ -10,6 +10,7 @@ run at the same time. Every step is streamed to the browser as it happens, which
 """
 
 import asyncio
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from collections.abc import AsyncIterator
@@ -21,7 +22,7 @@ from app.llm import LLMClient, LLMError
 from app.schemas import Candidate, Plan, PlanRequest, Preferences
 from app.tools import events as events_tool
 from app.tools import geo, places, planning, weather
-from app.tools.preferences import PERSONA, REFUSAL, fmt_money, help_reply, parse_city, understand
+from app.tools.preferences import PERSONA, REFUSAL, day_label, fmt_money, help_reply, parse_city, understand
 from app.tools.geo import KNOWN_CITIES, canonical_city
 
 
@@ -53,6 +54,13 @@ def generic_candidates(prefs: Preferences) -> list[Candidate]:
         out.append(Candidate(id=cid, name=name, kind=kind, category=cat, cost_pp=cost, duration_min=minutes,
                              indoor=indoor, veg_friendly=True if kind == "food" else None, source="general idea"))
     return out
+
+
+def _mentions_day(text: str, d: date) -> bool:
+    """Does an event lead's title or excerpt name this day ("Sat", "20 Dec", "December 20")?"""
+    low = text.lower()
+    mon = d.strftime("%b").lower()
+    return bool(re.search(rf"\b{d.day}(st|nd|rd|th)?\s*{mon}|{mon}[a-z]*\s*{d.day}\b|\b{d.strftime('%a').lower()}\b", low))
 
 
 def _today(req: PlanRequest) -> tuple[date, datetime]:
@@ -160,7 +168,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
               "places": ("Finding places on OpenStreetMap", "find_places"),
               "events": ("Searching events on that day", "search_events")}
 
+    span = [date.fromisoformat(d) for d in prefs.range]
+    if span:
+        labels["weather"] = (f"Checking the weather for {len(span)} days", "get_weather")
+        labels["events"] = ("Searching events across those days", "search_events")
+
     async def get_weather():
+        if span:   # one call for the whole span; the chosen day reuses it
+            return await weather.range_forecast(loc["lat"], loc["lon"], span[0], span[-1], http)
         return await weather.saturday_forecast(loc["lat"], loc["lon"], day, http)
 
     async def get_places():
@@ -168,7 +183,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                        http, settings.places_radius_m, settings.places_timeout_s)
 
     async def get_events():
-        return await events_tool.search_events(city, prefs.interests, prefs.date, prefs.currency,
+        when = f"{span[0].isoformat()}..{span[-1].isoformat()}" if span else prefs.date
+        return await events_tool.search_events(city, prefs.interests, when, prefs.currency,
                                                prefs.search_queries, settings.firecrawl_api_key,
                                                settings.search_api_key, http, settings.events_timeout_s,
                                                pages=prefs.web_pages)
@@ -196,7 +212,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                             "events": "Event search unavailable; planning with mapped places only."}[key]
                 yield step(key, label, "fallback", f"{fallback} ({reason(value)})", ms, tool)
             elif key == "weather":
-                yield step(key, label, "done", f"Forecast for {value['date']} loaded", ms, tool)
+                yield step(key, label, "done", f"Forecast for {value['date']} loaded" if "date" in value
+                           else f"Forecast for {len(value)} days loaded", ms, tool)
             elif key == "places":
                 yield step(key, label, "done", f"{len(value)} places nearby", ms, tool)
             else:
@@ -214,6 +231,27 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             pending = set()
 
     start_hour = int(prefs.start_time[:2])
+    if span:
+        # 3b. compare the days, pick the best, then plan that one (a tapped day pins it next time)
+        forecasts = results.get("weather") if isinstance(results.get("weather"), dict) else {}
+        ev_rows = results.get("events")
+        ev_rows = [] if isinstance(ev_rows, (Exception, type(None))) else ev_rows[0]
+        rows = []
+        for d in span:
+            summary = weather.summarise(forecasts.get(d.isoformat()), start_hour, prefs.hours)
+            mentions = sum(1 for c in ev_rows if _mentions_day(f"{c.name} {c.note}", d))
+            score, why = weather.score_day(summary, mentions)
+            rows.append({"date": d.isoformat(), "label": day_label(d, today), "score": score, "reason": why})
+        best = max(rows, key=lambda r: (r["score"], -span.index(date.fromisoformat(r["date"]))))
+        for r in rows:
+            r["picked"] = r is best
+        prefs.date, prefs.day_label = best["date"], best["label"]
+        results["weather"] = forecasts.get(best["date"]) or results.get("weather")
+        others = [r for r in rows if r is not best]
+        yield step("compare", f"Comparing {len(span)} days", "done", f"{best['label']} looks best", None, "compare_days")
+        yield {"type": "days", "days": rows, "picked": best["date"],
+               "text": f"{best['label']} looks best: {best['reason'].lower()}."
+                       + (f" Next best is {others[0]['label']}." if len(others) == 1 else "")}
     wx = weather.summarise(None if isinstance(results.get("weather"), (Exception, type(None))) else results.get("weather"),
                            start_hour, prefs.hours)
     yield {"type": "weather", "weather": wx}
