@@ -25,7 +25,8 @@ NOMINATIM = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_TERMS = {"walks": "[leisure=park]", "art": "[tourism=museum]", "books": "[shop=books]",
                    "movies": "[amenity=cinema]", "theatre": "[amenity=theatre]", "music": "[amenity=pub]",
                    "history": "[historic=monument]", "shopping": "[amenity=marketplace]",
-                   "games": "[leisure=amusement_arcade]", "comedy": "[amenity=theatre]"}
+                   "games": "[leisure=amusement_arcade]", "comedy": "[amenity=theatre]",
+                   "kids": "[leisure=playground]"}
 CURATED_PATH = Path(__file__).resolve().parent.parent / "data" / "curated.json"
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
 CACHE_SECONDS = 6 * 3600
@@ -44,7 +45,10 @@ ACTIVITY_QUERIES = {
     "games": [('["leisure"="amusement_arcade"]["name"]', "arcade", 10), ('["shop"="games"]["name"]', "board_games", 10)],
     "history": [('["historic"~"^(monument|fort|castle|palace|memorial)$"]["name"]', "heritage", 25)],
     "shopping": [('["amenity"="marketplace"]["name"]', "market", 15), ('["shop"="mall"]["name"]', "mall", 10)],
+    "kids": [('["leisure"="playground"]["name"]', "playground", 15), ('["tourism"~"^(zoo|aquarium|theme_park)$"]["name"]', "zoo", 10),
+             ('["leisure"="water_park"]["name"]', "water_park", 5)],
 }
+ADULTS_ONLY = {"pub", "live_music_bar"}
 CROWDED_CATEGORIES = {"mall", "market", "arcade", "cinema"}
 
 
@@ -87,6 +91,10 @@ def _category(tags: dict) -> str:
         return "garden" if leisure == "garden" else "park"
     if leisure == "amusement_arcade":
         return "arcade"
+    if leisure in ("playground", "water_park"):
+        return leisure
+    if tourism in ("zoo", "aquarium", "theme_park"):
+        return "zoo"
     if tags.get("natural") == "water":
         return "lake"
     if tags.get("shop") == "books":
@@ -128,6 +136,7 @@ def _to_candidate(el: dict, currency: str) -> Candidate | None:
         crowded=cat in CROWDED_CATEGORIES, veg_friendly=veg if cat in FOOD else None,
         tags=[t for t in (tags.get("cuisine", "").split(";")[:2]) if t], source="OpenStreetMap",
         url=tags.get("website", "")[:200], hours=tags.get("opening_hours", "")[:160],
+        step_free={"yes": True, "limited": True, "no": False}.get(tags.get("wheelchair", "")),
     )
 
 

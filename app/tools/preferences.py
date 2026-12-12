@@ -210,6 +210,7 @@ PEOPLE_RES = [  # (pattern, how many to add to the number found: the user counts
     (re.compile(rf"\b{_N}\s+(?:people|persons|pax|adults|of us|guests)\b"), 0),
     (re.compile(rf"\bwith\s+(?:my\s+)?{_N}\s+(?:friends|colleagues|kids|children|cousins|others)\b"), 1),
 ]
+KID_RE = re.compile(r"\b(kids?|children|child|toddlers?|baby|my (?:son|daughter|nephew|niece)|\d{1,2}[- ]?(?:year|yr)s?[- ]old)\b")
 PAIR_WORDS = ["date night", "my wife", "my husband", "my partner", "my girlfriend", "my boyfriend", "my fiance",
               "anniversary", "a date", "with my mom", "with my dad", "with a friend", "the two of us", "both of us"]
 
@@ -265,6 +266,7 @@ ROUTER_TASK = """Read the latest user message (with the recent chat for context)
 "intent": "plan" (a new plan) | "edit" (change the plan already on screen) | "help" (what you can do / how to use you) | "chat" (greetings, thanks, small talk),
 "reply": for help, chat, out or unsafe: 1 to 3 short friendly sentences, and for out of scope say what you can do instead with one example; for partial: one sentence on what you left out; else "",
 "edit": for edit, the change in a few plain words, else "",
+"kids": true if children are coming, else null,
 "people": how many are going in total, counting the user, as an integer, or null if not said,
 "occasion": what the outing is for ("date", "friends", "family", "solo reset", "visitor", "birthday", or a short phrase) or null,
 "day": the day asked for as written ("tomorrow", "Sunday", "20 Dec") or null,
@@ -444,7 +446,10 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         web_pages=_pages(m.get("web_pages")),
         range=[d.isoformat() for d in span],
         people=_people(answers.get("people"), req.text, m.get("people"), occasion, b.people if base else None),
+        kids=bool(KID_RE.search(req.text.lower())) or m.get("kids") is True or (b.kids if base else False),
     )
+    if prefs.kids and "kids" not in prefs.interests:
+        prefs.interests = prefs.interests + ["kids"]
     if prefs.vegan:
         prefs.vegetarian = True
     del day_text

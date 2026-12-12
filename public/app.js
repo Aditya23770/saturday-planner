@@ -11,6 +11,7 @@
   let previous = null;       // what the server needs to change the plan on screen
   let coords = null;         // {lat, lon} only after the user allows it
   let occasion = "";
+  let firstAsk = "";         // the message that started this plan, for saving and planning it again
 
   // ---------- small helpers ----------
   const el = (tag, attrs = {}, ...kids) => {
@@ -83,7 +84,7 @@
 
   $("newChat").addEventListener("click", () => {
     if (controller) controller.abort();
-    history = []; previous = null; thread.replaceChildren($("hello") || hello); app.dataset.state = "empty"; $("newChat").hidden = true;
+    history = []; previous = null; firstAsk = ""; renderSaved(); thread.replaceChildren($("hello") || hello); app.dataset.state = "empty"; $("newChat").hidden = true;
     text.placeholder = "Bangalore, Saturday, 4 hours, ₹2000. Tired but want something fun."; text.focus();
   });
   const hello = $("hello");
@@ -201,7 +202,10 @@
       } catch {}
     } });
     const cal = el("button", { type: "button", class: "pill", text: "Add to calendar", onclick: () => downloadIcs(e) });
-    card.append(el("div", { class: "suggest" }, share, cal,
+    const keep = readOnly ? null : el("button", { type: "button", class: "pill", text: "Save", onclick: (ev) => {
+      savePlan(e, firstAsk || t.ask || ""); ev.target.textContent = "Saved"; ev.target.disabled = true;
+    } });
+    card.append(el("div", { class: "suggest" }, keep, share, cal,
       readOnly ? [] : (config.quick_edits || []).map((q) => el("button", { type: "button", class: "pill", text: q, onclick: () => send({ text: q }, q) }))));
     t.turn.insertBefore(card, t.trace);
     if (readOnly) return;
@@ -209,6 +213,35 @@
     previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title) };
     history.push({ role: "assistant", text: `Plan: ${p.stops.map((s) => s.title).join(", ")}` });
     text.placeholder = "Change something, or plan another day";
+  }
+
+  // ---------- saved plans: kept in this browser only ----------
+  const SAVED_KEY = "saunter.saved";
+  const loadSaved = () => { try { return JSON.parse(localStorage.getItem(SAVED_KEY)) || []; } catch { return []; } };
+  const storeSaved = (list) => { try { localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, 6))); } catch {} };
+  function savePlan(e, ask) {
+    const p = e.plan, item = { id: Date.now(), ask, title: p.title || "Your day", day: p.day_label || "",
+      e: { plan: p, currency: e.currency, budget: e.budget, hours: e.hours, date: e.date || e.prefs?.date || "" } };
+    storeSaved([item, ...loadSaved().filter((x) => !(x.title === item.title && x.day === item.day))]);
+  }
+  function renderSaved() {
+    hello.querySelector(".saved")?.remove();
+    const list = loadSaved();
+    if (!list.length) return;
+    hello.append(el("section", { class: "saved" }, el("h2", { text: "Saved plans" }),
+      el("ul", {}, list.map((x) => el("li", {},
+        el("button", { type: "button", class: "saved-open", onclick: () => openSaved(x) },
+          el("strong", { text: x.title }), el("span", { text: x.day })),
+        el("button", { type: "button", class: "link", text: "Remove", "aria-label": `Remove ${x.title}`,
+          onclick: () => { storeSaved(loadSaved().filter((y) => y.id !== x.id)); renderSaved(); } }))))));
+  }
+  function openSaved(x) {
+    app.dataset.state = "chat"; $("newChat").hidden = false; hello.remove();
+    const turn = el("section", { class: "msg bot" }, el("p", { class: "say", text: `Your saved plan for ${x.day || "the day"}.` }));
+    const trace = el("span"); turn.append(trace); thread.append(turn);
+    renderPlan({ turn, trace }, x.e, true);
+    if (x.ask) turn.append(el("div", { class: "suggest" }, el("button", { type: "button", class: "primary", text: "Plan this again",
+      onclick: () => send({ text: x.ask, day: "" }, "Plan this again") })));
   }
 
   function meter(label, value, ratio) {
@@ -266,6 +299,7 @@
     history.push({ role: "user", text: (fields.text || shown || "").slice(0, 400) });
     const t = newTurn(shown || fields.text);
     t.ask = body.text;
+    if (!body.previous && body.text) firstAsk = body.text;
     try {
       const res = await fetch("/api/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal });
       if (!res.ok) {
@@ -328,6 +362,7 @@
       turn.append(el("div", { class: "suggest" }, el("button", { type: "button", class: "primary", text: "Plan my own day", onclick: () => { location.hash = ""; location.reload(); } })));
     }).catch(() => note("That shared link looks incomplete. Ask for it again, or plan your own day."));
   }
+  else renderSaved();
   fetch("/config.json").then((r) => r.json()).then((c) => {
     config = { ...config, ...c, loader: shuffle(c.loader || config.loader) };
     paintExamples(); paintOccasions();
