@@ -9,8 +9,11 @@ Write exactly these tagged parts, in this order, and nothing else:
 Rules:
 - Write to the user as "you". Use plain, friendly words and whole sentences, with no dashes and no lists inside a tag.
 - Use only facts in the context: the user's request, the plan's stops and their notes, the weather. Never invent a price, a time, a dish or an opening hour.
-- No prices or clock times in the words: the app shows them beside each stop.
+- No clock times in the words, and don't repeat a stop's price: the app shows it beside each stop.
+- Tool convertCurrency: when a price in the context is not in the user's currency (for example a fare or a room rate the notes give as $120, RM 90 or 300 THB) and you mention it, never convert it yourself. Write <convert amount="120" from="USD"/> where the price goes and the app puts in today's figure, for example "₹11,090 (120 USD)". Use the three letter code. At most 10 per write-up. Never leave a foreign price without it.
 - If a stop is a stretch for the user (over budget, a little busy, outdoors on a cloudy day), say so honestly in one clause.
+
+Tool call format: <convert amount="NUMBER" from="CODE"/> inside any tag, self-closing.
 
 Output contract: WriterOut (app/contracts/tool_io.py). The app reads your tags into {"summary": str, "why": {stop_id: str}, "tradeoffs": [str], "backup": str}. A part counts only once its closing tag arrives, so always close every tag. Example output for a plan with stops osm-n123 and osm-n456:
 <summary>An easy evening with a film you wanted and a calm dinner close by, so nobody has to rush.</summary>
