@@ -77,6 +77,39 @@ def closed_all_day(c: Candidate, wd: int) -> bool:
     return bool(c.hours) and opening.day_text(c.hours, wd) == "closed that day"
 
 
+def ruled_out(c: Candidate, prefs: Preferences, wd: int | None = None, window: tuple[int, int] | None = None) -> str:
+    """Why the checker would reject this place whatever the plan does with it, or "" when it can be used.
+    The same hard limits validate() holds every stop to, so a place that can only fail is never offered to the
+    planner and never counted as a way to cover an interest (each wasted pick costs a model redraft)."""
+    if prefs.avoid_crowds and c.crowded:
+        return "crowded"
+    if prefs.kids and c.category in ADULTS_ONLY:
+        return "adults_only"
+    if prefs.step_free and c.step_free is False:
+        return "not_step_free"
+    if prefs.indoor_only and not c.indoor:
+        return "outdoor"
+    if prefs.vegetarian and c.kind == "food" and c.veg_friendly is False:
+        return "not_veg"
+    if window is not None and wd is not None and c.hours:
+        start, end = window
+        open_for = opening.open_minutes(c.hours, wd, start, end)
+        if open_for is not None and open_for < min(30, max(1, c.duration_min or 30)):
+            return "closed"
+    return ""
+
+
+def plan_window(prefs: Preferences) -> tuple[int, int] | None:
+    """The minutes of the day a single outing covers, from its start time and hours."""
+    try:
+        start = to_min(prefs.start_time)
+    except (ValueError, AttributeError):
+        return None
+    if not prefs.hours or prefs.hours > 24:
+        return None
+    return start, start + int(prefs.hours * 60)
+
+
 def matches(c: Candidate, interest: str) -> bool:
     return c.category in INTEREST_CATEGORIES.get(interest, set()) or interest in [t.lower() for t in c.tags]
 
@@ -203,7 +236,9 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
         cats = interest_categories(interest)
         must = any(MUST_CHECK.get(m, ("",))[0] == interest for m in prefs.must_include)
         pool_ok = [c for c in candidates.values() if c.cost_pp * people <= budget] if must else affordable
-        options = [c for c in pool_ok if covers(c, interest)]
+        # a place the checker would reject anyway (crowded, closed then, not step-free) is no option: asking for it
+        # only sends the planner round again, and a fix can't satisfy both rules
+        options = [c for c in pool_ok if covers(c, interest) and not ruled_out(c, prefs, wd, plan_window(prefs))]
         # on a stay of several days, an interest another day covers is covered for the trip
         if cats and options and not any(covers(c, interest) for c in used + list(elsewhere or [])) and prefs.hours >= 3:
             fits = min(c.cost_pp for c in options) * people <= room

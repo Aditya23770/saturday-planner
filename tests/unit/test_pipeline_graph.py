@@ -112,7 +112,10 @@ def test_validate_plan_tool_reports_broken_rules(settings, world):
     meat = json.dumps({"stops": [{"id": "osm-n4", "minutes": 60}, {"id": "osm-n6", "minutes": 60}]})
     fake = FakeLLM(parse={"energy": "low"}, replies=[f'<tool name="validatePlan">{meat}</tool>', GOOD])
     run(BRIEF, settings, world, fake)
-    assert "not vegetarian" in fake.planner_seen[1] and "crowded" in fake.planner_seen[1]
+    # on a vegetarian, crowd-free day the meat place and the crowded mall are not offered at all,
+    # so a draft that names them is sent back for ids from the list
+    assert "ids from the context" in fake.planner_seen[1]
+    assert "osm-n4" not in fake.planner_seen[0] and "osm-n6" not in fake.planner_seen[0]
 
 
 def test_model_down_falls_back_to_rules_with_a_plain_trace(settings, world):

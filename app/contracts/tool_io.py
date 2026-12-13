@@ -218,6 +218,9 @@ class RouterOut(Contract):
     plan_type: Annotated[Literal["outing", "day_trip", "trip_away"] | None, BeforeValidator(_lower),
                          BeforeValidator(_blank_none)] = None
     country: Annotated[Text(60) | None, BeforeValidator(_blank_none)] = None
+    # how much planning the request needs, so a quick evening out is not given a week-long trip's time and effort
+    complexity: Annotated[Literal["simple", "standard", "complex"] | None, BeforeValidator(_lower),
+                          BeforeValidator(_blank_none)] = None
     travel_queries: Annotated[StrList, BeforeValidator(_cap(1))] = []
     # whether the earlier turns belong to this request: decided here, so later layers never guess
     context: Annotated[Literal["same_trip", "new_trip", "none"] | None, BeforeValidator(_lower),

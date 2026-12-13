@@ -44,17 +44,21 @@ def test_search_web_batch_runs_side_by_side_within_credits(monkeypatch):
 
 
 def test_find_nearby_and_summaries_batch(monkeypatch):
-    async def near(kit, kind, radius, veg, known):
-        return [_c(f"{kind}-1", f"{kind} place", "park")]
+    calls = []
+
+    async def near(kit, kinds, radius, veg, known):
+        calls.append(list(kinds))
+        return {kind: [_c(f"{kind}-1", f"{kind} place", "park")] for kind in kinds}
 
     async def summ(name, http, timeout=6.0):
         return {"title": name, "summary": f"{name} is nice.", "known_for": []}
 
-    monkeypatch.setattr(explore, "find_nearby", near)
+    monkeypatch.setattr(explore, "find_nearby_many", near)
     monkeypatch.setattr(explore, "place_summary", summ)
     box = _box([])
     out = asyncio.run(box.findNearby(interests=["lake", "temple"]))
     assert "new lake places" in out and "new temple places" in out and box.added == 2
+    assert calls == [["lake", "temple"]]   # one map search for both, not one each
     s = asyncio.run(box.getPlaceSummary(names=["Ulsoor Lake", "ISKCON"]))
     assert "Ulsoor Lake is nice." in s and "ISKCON is nice." in s
 

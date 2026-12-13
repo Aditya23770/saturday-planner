@@ -285,10 +285,24 @@ async def add_places(kit: Kit, names: list[str], kind: str, known: set[str], cit
 
 # ---------- findNearby ----------
 
-async def find_nearby(kit: Kit, kind: str, radius_km: float, vegetarian: bool, known: set[str]) -> list[Candidate]:
-    """A fresh OpenStreetMap search for one kind of place, up to 15 km out."""
+FOOD_WORDS = {"food", "cafe", "cafes", "restaurant", "restaurants", "dinner", "lunch", "breakfast", "brunch", "dessert",
+              "street food", "coffee", "bakery", "drinks", "nightlife", "pubs", "bars"}
+
+
+async def find_nearby_many(kit: Kit, kinds: list[str], radius_km: float, vegetarian: bool,
+                           known: set[str]) -> dict[str, list[Candidate]]:
+    """One fresh OpenStreetMap search for several kinds of place at once, up to 15 km out, split by kind.
+    One search, not one per kind: each search used to add its own cafe and restaurant lookups, so three kinds
+    meant the same food queries three times over, and Nominatim asks for one call a second."""
     from app.tools import places
     from app.tools.planning import covers
     radius = int(max(2, min(float(radius_km or 8), kit.nearby_km)) * 1000)
-    found = await places.osm_places(kit.lat, kit.lon, [kind], vegetarian, kit.currency, kit.http, radius, kit.timeout)
-    return [c for c in found if covers(c, kind) and c.id not in known][:12]
+    food_too = any(k in FOOD_WORDS for k in kinds)
+    found = await places.osm_places(kit.lat, kit.lon, list(kinds), vegetarian, kit.currency, kit.http, radius,
+                                    kit.timeout, food_too=food_too)
+    return {k: [c for c in found if covers(c, k) and c.id not in known][:12] for k in kinds}
+
+
+async def find_nearby(kit: Kit, kind: str, radius_km: float, vegetarian: bool, known: set[str]) -> list[Candidate]:
+    """A fresh OpenStreetMap search for one kind of place, up to 15 km out."""
+    return (await find_nearby_many(kit, [kind], radius_km, vegetarian, known))[kind]

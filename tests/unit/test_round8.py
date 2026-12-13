@@ -139,9 +139,9 @@ def test_place_summary_reads_wikipedia_and_finds_what_it_is_known_for():
 def test_planner_tool_adds_places_the_plan_can_use(monkeypatch):
     found = [Candidate(id="osm-t9", name="Sankat Mochan", kind="activity", category="worship")]
 
-    async def fake_nearby(kit, kind, radius, veg, known):
-        return found
-    monkeypatch.setattr(explore, "find_nearby", fake_nearby)
+    async def fake_nearby(kit, kinds, radius, veg, known):
+        return {k: found for k in kinds}
+    monkeypatch.setattr(explore, "find_nearby_many", fake_nearby)
     cands = [Candidate(id="f1", name="Cafe", kind="food", category="cafe")]
     box = planner_agent.Toolbox(_prefs(), cands, {}, "Varanasi", _kit(lambda r: httpx.Response(404)))
     out = asyncio.run(box.call("findNearby", {"interest": "spiritual"}))

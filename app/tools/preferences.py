@@ -1054,6 +1054,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
                        b.origin if base else ""),
         request=request[:400],
         country=named_country[:60],
+        complexity=m.get("complexity") if m.get("complexity") in ("simple", "standard", "complex") else "",
         travel_mode=find_mode(req.text) or (b.travel_mode if base else ""),
     )
     given_start = bool(prefs.start_time)   # said by them, the form or the model; not worked back from an end time

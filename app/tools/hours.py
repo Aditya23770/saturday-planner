@@ -75,6 +75,16 @@ def open_at(spec: str, weekday: int, start: int, end: int, slack: int = 10) -> b
     return any(s <= start and end <= e + slack for s, e in spans)
 
 
+def open_minutes(spec: str, weekday: int, start: int, end: int) -> int | None:
+    """How many minutes between start and end the place is open; None if the hours are unknown."""
+    week = parse(spec)
+    if week is None:
+        return None
+    spans = list(week.get(weekday, []))
+    spans += [(s - 1440, e - 1440) for s, e in week.get((weekday - 1) % 7, []) if e > 1440]
+    return sum(max(0, min(end, e) - max(start, s)) for s, e in spans)
+
+
 def day_text(spec: str, weekday: int) -> str:
     """'open 10:00-22:00' or 'closed that day' for the place table; empty when unknown."""
     week = parse(spec)

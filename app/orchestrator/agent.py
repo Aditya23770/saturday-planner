@@ -24,6 +24,7 @@ from app import prompts
 from app.agents import planner as planner_agent
 from app.agents import writer as writer_agent
 from app.contracts import Candidate, JourneyInfo, PickOut, Plan, PlanRequest, Preferences
+from app.core import budget as budget_tool
 from app.core.config import Settings
 from app.core.llm import LLMClient, LLMError
 from app.contracts.tool_io import ResearchOut, WebPlacesOut
@@ -716,6 +717,10 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         else:
             candidates += web
     candidates = planning.drop_avoided(candidates, req.avoid)   # places marked "not for me" never come back
+    # what is already planned stays offered: the stops on screen and every day of the saved trip
+    planned = set(req.previous.stop_ids) | {n.lower() for d in req.previous.days for n in d} if req.previous else set()
+    planned |= {str(n).lower() for d in ((trip or {}).get("days") or []) for n in (d.get("stops") or [])}
+    candidates = usable_places(candidates, prefs, long_stay, keep=planned)
     by_id = {c.id: c for c in candidates}
     on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
     change = (route.edit or req.text) if is_edit else ""
@@ -820,20 +825,25 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     else:
         yield step("coverage", "Checking nothing is missing", "done", "Every interest has a place", None,
                    "checkCoverage")
+    # how much time and effort this request gets: the router's complexity reading, checked against the request
+    budget = budget_tool.for_level(budget_tool.classify(prefs, said=prefs.complexity, is_edit=is_edit,
+                                                        long_stay=long_stay), settings)
+    logger.info("complexity %s: planner %gs, %d tools, %d redrafts, effort %s", budget.level, budget.planner_s,
+                budget.max_tools, budget.retries, budget.effort or "as set")
     kit = explore.Kit(http=http, city=city, lat=loc["lat"], lon=loc["lon"], currency=prefs.currency,
                       firecrawl_key=settings.firecrawl_api_key,
                       # a trip may also search what each city is famous to eat, buy and do (findLocalSpecials)
-                      searches_left=settings.web_searches_per_plan if missing or (long_stay and trip_away) else 0,
+                      searches_left=budget.searches if missing or (long_stay and trip_away) else 0,
                       results=settings.web_results_per_search, adds_left=settings.add_places_per_plan,
                       nearby_km=settings.nearby_max_km, timeout=min(8.0, settings.events_timeout_s),
                       centres=dict(centres))
     kit.seen_urls |= {pg["url"] for pg in trip_pages if pg.get("url")}
     if llm is not None:
-        deadline = min(started + settings.total_seconds - settings.writer_seconds,
-                       time.perf_counter() + settings.planner_seconds)
+        deadline = min(started + budget.total_s - budget.writer_s, time.perf_counter() + budget.planner_s)
         async for item in planner_agent.run(llm, prefs, candidates, wx, city, persona=persona, change=change,
                                             on_screen=on_screen, options=want, max_steps=settings.planner_max_steps,
-                                            max_tools=settings.planner_max_tools, retries=settings.planner_retries, deadline=deadline,
+                                            max_tools=budget.max_tools, retries=budget.retries, deadline=deadline,
+                                            effort=budget.effort,
                                             max_tokens=(min(6000, settings.compose_max_tokens + 450 * (prefs.days - 1))
                                                         if long_stay else settings.compose_max_tokens),
                                             kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up,
@@ -1020,11 +1030,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     saving = asyncio.create_task(_remember_plan(store, req.text, plan, prefs, total, sent_prefs))
 
     # 5. the writer agent (generateFinalPlan): explains the checked plan, streamed onto the page
-    left = started + settings.total_seconds - time.perf_counter()
-    if llm is not None and plan.composed_by == "model" and plan.stops and settings.writer_seconds > 0 \
-            and left > settings.writer_seconds / 2:
+    left = started + budget.total_s - time.perf_counter()
+    if llm is not None and plan.composed_by == "model" and plan.stops and budget.writer_s > 0 \
+            and left > budget.writer_s / 2:
         async for item in writer_agent.run(llm, prefs, plan, wx, req.text, deadline=time.perf_counter() + min(
-                left, settings.writer_seconds), max_tokens=settings.writer_max_tokens,
+                left, budget.writer_s), max_tokens=settings.writer_max_tokens,
                 notes="\n\n".join(x for x in (research_text, remembered, "" if new_trip else _recent(req.history)) if x),
                 max_tools=settings.writer_max_tools):
             if isinstance(item, tuple):
@@ -1126,6 +1136,20 @@ def _by_names(names: list[str], candidates: list[Candidate]) -> list[Candidate]:
     for c in candidates:
         by_title.setdefault(c.name.strip().lower(), c)
     return [by_title[n.strip().lower()] for n in names if n.strip().lower() in by_title]
+
+
+def usable_places(candidates: list[Candidate], prefs: Preferences, long_stay: bool,
+                  keep: set[str] | None = None) -> list[Candidate]:
+    """The places the checker could accept. A crowded market on a quiet day out, or a bookshop that shuts before
+    the evening starts, can only fail the check, and in the logs each such pick cost a full model redraft (and a
+    fall back to rules after three). Places already planned (by id or name) stay, and when the filter would leave too
+    little to plan with the list is kept as it was, so the checker can say what is missing."""
+    keep = keep or set()
+    wd = planning.weekday(prefs)
+    window = None if long_stay else planning.plan_window(prefs)
+    kept = [c for c in candidates
+            if c.id in keep or c.name.lower() in keep or not planning.ruled_out(c, prefs, wd, window)]
+    return kept if len(kept) >= min(4, len(candidates)) else candidates
 
 
 _HARD = {"closed", "unknown_place", "duplicate", "not_veg", "not_step_free", "adults_only"}

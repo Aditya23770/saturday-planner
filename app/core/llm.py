@@ -119,9 +119,10 @@ class LLMClient:
         """The reasoning effort for a call's layer (PREFERENCES_, PLANNER_, WRITER_REASONING_EFFORT)."""
         return self.efforts.get(self.layer_of(label), "low")
 
-    def tokens_for(self, label: str, max_tokens: int) -> int:
+    def tokens_for(self, label: str, max_tokens: int, effort: str | None = None) -> int:
         """The answer's tokens plus the layer's thinking room when it reasons above low effort."""
-        return max_tokens + (self.reasoning_tokens.get(self.layer_of(label), 0) if self.effort_for(label) != "low" else 0)
+        effort = effort or self.effort_for(label)
+        return max_tokens + (self.reasoning_tokens.get(self.layer_of(label), 0) if effort != "low" else 0)
 
     def retries_for(self, label: str) -> int:
         """How many more tries a call's layer gets after a failure (PREFERENCES_RETRIES, PLANNER_RETRIES,
@@ -228,11 +229,14 @@ class LLMClient:
                                     "in": usage.get("prompt_tokens"), "out": usage.get("completion_tokens")})
 
     async def chat_text(self, messages: list[dict], max_tokens: int = 700, temperature: float = 0.3,
-                        label: str = "") -> str:
+                        label: str = "", effort: str | None = None) -> str:
         """A multi-turn call that returns plain text. Used by the planner agent, whose turns are tagged text
-        (a tool call or a final answer) rather than one JSON object. Thinking tags are removed."""
-        body = {"model": self.model_for(label), "messages": messages, "max_tokens": self.tokens_for(label, max_tokens),
-                "temperature": temperature, "reasoning_effort": self.effort_for(label)}
+        (a tool call or a final answer) rather than one JSON object. Thinking tags are removed. effort, when
+        given, replaces the layer's reasoning effort for this call (a simple request plans at low effort)."""
+        effort = effort if effort in ("low", "medium", "high") else self.effort_for(label)
+        body = {"model": self.model_for(label), "messages": messages,
+                "max_tokens": self.tokens_for(label, max_tokens, effort),
+                "temperature": temperature, "reasoning_effort": effort}
         started = time.perf_counter()
         response = await self._post(body, label, ("reasoning_effort",))
         ms = int((time.perf_counter() - started) * 1000)

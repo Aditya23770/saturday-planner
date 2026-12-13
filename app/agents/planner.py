@@ -141,9 +141,12 @@ class Toolbox:
         self.wd = planning.weekday(prefs)
         self.kit = kit
         self.added = 0
+        self.days = 1   # a stay of several days has no one outing window to check opening hours against
 
     def _add(self, found: list[Candidate]) -> list[Candidate]:
-        new = [c for c in found if c.id not in self.by_id]
+        # a place the checker would reject anyway (crowded on a quiet day, closed for the whole outing) is left out
+        window = planning.plan_window(self.prefs) if self.days == 1 else None
+        new = [c for c in found if c.id not in self.by_id and not planning.ruled_out(c, self.prefs, self.wd, window)]
         for c in new:
             self.candidates.append(c)
             self.by_id[c.id] = c
@@ -161,14 +164,13 @@ class Toolbox:
         if not wanted:
             return "Name the interests to search for, for example {\"interests\": [\"spiritual\", \"lake\"]}."
         known = self._known()
-        found = await asyncio.gather(*(explore.find_nearby(self.kit, i, radius_km, self.prefs.vegetarian, known)
-                                       for i in wanted), return_exceptions=True)
+        try:   # one map search for every interest asked, not one each
+            by_kind = await explore.find_nearby_many(self.kit, wanted, radius_km, self.prefs.vegetarian, known)
+        except Exception:
+            return "\n".join(f"{name}: the map search failed. Try searchWeb for named places." for name in wanted)
         parts = []
-        for name, got in zip(wanted, found):
-            if isinstance(got, BaseException):
-                parts.append(f"{name}: the map search failed. Try searchWeb for named places.")
-                continue
-            new = self._add(got)
+        for name in wanted:
+            new = self._add(by_kind.get(name, []))
             parts.append(f"{len(new)} new {name} places added:\n" + self._rows(new) if new else
                          f"No new {name} places on the map within {radius_km} km. Try searchWeb for named places.")
         return "\n".join(parts)
@@ -551,8 +553,9 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
               max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
               label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = "", days: int = 1,
               follow_up: str = "", store=None, keep: dict[int, list[str]] | None = None,
-              changed: dict[int, list[str]] | None = None):
+              changed: dict[int, list[str]] | None = None, effort: str | None = None):
     box = Toolbox(prefs, candidates, weather, city, kit, store)
+    box.days = days
     n = 1 if change else max(1, min(options, 7 if days > 1 else 3))
     context = planning.compose_input(prefs, candidates, weather, change, on_screen)
     if report:
@@ -598,7 +601,8 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         try:
             text = await asyncio.wait_for(
                 llm.chat_text(messages, max_tokens=max_tokens, temperature=0.4,
-                              label="plan" if steps == 0 else f"plan_{steps}"),
+                              label="plan" if steps == 0 else f"plan_{steps}",
+                              **({"effort": effort} if effort else {})),
                 timeout=max(3.0, deadline - time.perf_counter()))
         except asyncio.TimeoutError:
             yield _step("draft", label, "fallback", "The model took too long. Switching to the rule-based planner.",
