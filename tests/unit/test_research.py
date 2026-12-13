@@ -1,0 +1,77 @@
+"""Web research: Firecrawl search and scrape, then a model summary that keeps only facts with a page behind them."""
+
+import asyncio
+import json
+
+import httpx
+
+from app.contracts.models import Preferences
+from app.contracts.tool_io import ResearchBand, ResearchOut
+from app.core.llm import LLMClient
+from app.tools import events, research
+
+PAGE = ("# Malaysia trip cost\n![logo](https://x.test/a.png)\nFlights from Bangalore to Kuala Lumpur cost "
+        "[from Rs 16,000](https://x.test/f) return.\nHostels Rs 1,500 a night.\n---\nhttps://tracker.test/x\n")
+
+
+def test_clean_drops_images_and_links_but_keeps_words():
+    out = research.clean(PAGE)
+    assert "from Rs 16,000" in out and "logo" not in out and "https://" not in out and "---" not in out
+
+
+def test_trip_queries_need_a_trip_away():
+    p = Preferences(city="Kuala Lumpur", plan_type="trip_away", days=7, date="2027-02-06", request="x")
+    q = research.trip_queries(p, "Bangalore", "Kuala Lumpur")
+    assert q and "from Bangalore" in q[0] and "February 2027" in q[0]
+    assert research.trip_queries(Preferences(city="Bangalore", plan_type="outing"), "", "Bangalore") == []
+    p.travel_queries = ["bangalore to kuala lumpur flights february"]
+    assert research.trip_queries(p, "Bangalore", "Kuala Lumpur") == p.travel_queries
+
+
+def test_scrape_search_asks_firecrawl_to_scrape_every_result():
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"web": [
+            {"title": "Trip cost", "url": "https://a.test/cost", "markdown": PAGE},
+            {"title": "Empty", "url": "https://b.test/x", "markdown": ""}]}})
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    pages = asyncio.run(research.scrape_search("kl trip cost unique-1", "k", http))
+    assert seen["scrapeOptions"]["formats"] == ["markdown"]
+    assert [p["url"] for p in pages] == ["https://a.test/cost"]
+
+
+def test_summary_keeps_only_facts_from_pages_it_was_given():
+    answer = {"summary": "About 50k for a week.",
+              "facts": [{"text": "Return flights from 16,000", "url": "https://a.test/cost"},
+                        {"text": "Made up", "url": "https://elsewhere.test/"}],
+              "fares": [{"mode": "flight", "low": 16000, "currency": "INR", "one_way": False, "url": "https://a.test/cost"}],
+              "stay_per_night": {"low": 1500, "high": 2000, "currency": "INR", "url": "https://nowhere.test/"}}
+
+    def handler(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
+    llm = LLMClient("https://llm.test/v1", "m", "k", transport=httpx.MockTransport(handler))
+    pages = [{"title": "Trip cost", "url": "https://a.test/cost", "markdown": PAGE}]
+    out = asyncio.run(research.summarise(llm, Preferences(city="Kuala Lumpur", request="unique-2"), pages, "Bangalore",
+                                         "Kuala Lumpur"))
+    assert [f.url for f in out.facts] == ["https://a.test/cost"]
+    assert out.stay_per_night is None and out.sources == ["https://a.test/cost"]
+    text = research.as_context(out)
+    assert "16000" in text and "https://a.test/cost" in text
+
+
+def test_fares_from_pages_are_used_only_near_the_estimate():
+    out = ResearchOut(fares=[{"mode": "flight", "low": 16000, "high": 22000, "currency": "INR", "one_way": False,
+                              "url": "https://a.test/"}])
+    assert research.fare_check(out, "flight", "INR", 7000, 13000) == (8000, 11000, "https://a.test/")
+    assert research.fare_check(out, "flight", "INR", 30000, 40000) is None      # far off: keep our estimate
+    assert research.fare_check(out, "train", "INR", 7000, 13000) is None
+    assert research.band_check(ResearchBand(low=1500, high=2000, currency="INR"), "INR", 1800) == 1750
+    assert research.band_check(ResearchBand(low=1500, high=2000, currency="USD"), "INR", 1800) is None
+
+
+def test_travel_pages_are_never_event_stops():
+    assert events.is_travel_page("Cheap Flights from Bangalore to Kuala Lumpur", "https://www.ixigo.com/x")
+    assert events.is_travel_page("Kuala Lumpur Hotels", "https://example.test/")
+    assert not events.is_travel_page("Jazz night at the Humming Tree", "https://district.in/x")

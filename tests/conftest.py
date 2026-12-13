@@ -149,3 +149,12 @@ def settings():
     return replace(load_settings(), llm_base_url="https://llm.test/v1", llm_model="test-model", llm_api_key="k",
                    llm_timeout=5, search_api_key="", firecrawl_api_key="fc", rate_limit_per_minute=100,
                    rate_limit_per_day=1000, places_timeout_s=3, events_timeout_s=3, events_soft_deadline_s=3)
+
+
+@pytest.fixture(autouse=True)
+def _reset_overpass_breaker():
+    """The map-service breaker is module state; start every test with it closed."""
+    from app.tools import places
+    places._OVERPASS_DOWN_UNTIL = 0.0
+    yield
+    places._OVERPASS_DOWN_UNTIL = 0.0

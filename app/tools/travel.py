@@ -15,7 +15,7 @@ import re
 import httpx
 
 from app.contracts import JourneyInfo, StayInfo, TravelOption
-from app.tools.geo import KNOWN_CITIES, USER_AGENT, haversine_km
+from app.tools.geo import USER_AGENT, country_of, haversine_km
 
 # typical one-way fares per person: (base, per km), in the trip's currency
 FARE = {
@@ -28,11 +28,20 @@ STAY_NIGHT = {"INR": {"hostel": 900, "guest_house": 2200, "hotel": 4500, "apartm
               "USD": {"hostel": 35, "guest_house": 75, "hotel": 140, "apartment": 120}}
 
 
+# what a night costs at the destination against an Indian metro (1.0), from typical published rates
+STAY_INDEX = {"Goa": 1.0, "Jaipur": 0.8, "Udaipur": 0.9, "Manali": 0.8, "Varanasi": 0.7, "Kochi": 0.8,
+              "Mysore": 0.7, "Pondicherry": 0.9, "Kuala Lumpur": 0.8, "Bangkok": 0.8, "Phuket": 0.9, "Bali": 0.8,
+              "Hanoi": 0.6, "Colombo": 0.8, "Kathmandu": 0.6, "Singapore": 2.2, "Dubai": 1.8, "Male": 2.5,
+              "Tokyo": 2.0, "Paris": 2.6, "London": 2.8, "New York": 3.0, "San Francisco": 3.0}
+
+
 def _fare(mode: str, km: float, currency: str) -> tuple[float, float]:
     table = FARE["INR"] if currency == "INR" else FARE["USD"]
     base, per = table[mode]
     rate = 1.0 if currency == "INR" else RATE.get(currency, 1.0)
-    mid = (base + per * km) * rate
+    # long flights cost less per km past 1,500 km (published fares: Bangalore to Kuala Lumpur is 16-22k return)
+    mid = (base + per * min(km, 1500) + per * 0.5 * max(0.0, km - 1500)) * rate if mode == "flight" \
+        else (base + per * km) * rate
     return round(mid * 0.75, -1 if currency == "INR" else 0), round(mid * 1.4, -1 if currency == "INR" else 0)
 
 
@@ -100,15 +109,15 @@ def _access(km: float) -> int:
 
 
 def domestic(origin: str, dest: str) -> bool:
-    a, b = KNOWN_CITIES.get(origin, {}), KNOWN_CITIES.get(dest, {})
+    a, b = country_of(origin), country_of(dest)
     if a and b:
-        return a.get("currency") == b.get("currency")
+        return a == b
     return True
 
 
 def options(origin: str, dest: str, a: tuple[float, float], b: tuple[float, float], currency: str,
             people: int, hubs_from: dict | None = None, hubs_to: dict | None = None,
-            prefer: str = "") -> JourneyInfo:
+            prefer: str = "", budget: float = 0) -> JourneyInfo:
     """Every sensible way to get there, door to door: to the nearest airport, station or bus stand, the main
     journey, then on from the far hub. The best comes first. Pure arithmetic: nothing is booked or looked up."""
     hubs_from, hubs_to = hubs_from or {}, hubs_to or {}
@@ -164,12 +173,24 @@ def options(origin: str, dest: str, a: tuple[float, float], b: tuple[float, floa
     for r in rows[1:]:
         if r.minutes - best.minutes <= 90 and r.fare_high < best.fare_low * 0.55:
             best = r
+    budget_note = ""
+    if budget and not prefer:
+        # getting there should leave most of the money for the trip: past 35% of the budget, the cheapest way
+        # that takes at most a day on the road wins
+        def round_trip(r: TravelOption) -> float:
+            return (r.fare_low + r.fare_high) * group
+        if round_trip(best) > budget * 0.35:
+            cheaper = min((r for r in rows if r.minutes <= 24 * 60), key=round_trip, default=best)
+            if round_trip(cheaper) < round_trip(best) * 0.8:
+                budget_note = (f"{NAMES.get(cheaper.mode, cheaper.mode).capitalize()} is slower, but it leaves more of "
+                               f"the budget for the trip itself.")
+                best = cheaper
     chosen = next((r for r in rows if r.mode == prefer), None)
     if prefer and chosen is None:
         skipped.insert(0, f"{NAMES.get(prefer, prefer)} isn't a sensible way to make this trip")
     best = chosen or best
     rows.remove(best)
-    why = _why(best, rows, skipped, chosen is not None)
+    why = budget_note or _why(best, rows, skipped, chosen is not None)
     return JourneyInfo(origin=origin, destination=dest, km=int(km), mode=best.mode, minutes=best.minutes,
                        main_minutes=best.main_minutes, to_hub_minutes=best.to_hub_minutes,
                        from_hub_minutes=best.from_hub_minutes, from_hub=best.from_hub, to_hub=best.to_hub,
@@ -236,15 +257,16 @@ def tier(budget_per_day: float, currency: str) -> str:
     return "hotel"
 
 
-def night_price(kind: str, currency: str, stars: int = 0) -> float:
+def night_price(kind: str, currency: str, stars: int = 0, city: str = "") -> float:
     night = STAY_NIGHT["INR" if currency == "INR" else "USD"]
     rate = 1.0 if currency == "INR" else RATE.get(currency, 1.0)
-    price = night.get(kind, night["hotel"]) * (1 + 0.35 * max(0, stars - 3)) * rate
+    index = STAY_INDEX.get(city, 1.0) if currency == "INR" else 1.0
+    price = night.get(kind, night["hotel"]) * (1 + 0.35 * max(0, stars - 3)) * rate * index
     return round(price, -1 if currency == "INR" else 0)
 
 
 def pick_stay(elements: list[dict], centre: tuple[float, float], want: str, currency: str, nights: int,
-              people: int) -> StayInfo | None:
+              people: int, city: str = "") -> StayInfo | None:
     """The stay closest to the day's stops among the kind the budget points to (any kind when none is near)."""
     rows = []
     for el in elements:
@@ -253,7 +275,9 @@ def pick_stay(elements: list[dict], centre: tuple[float, float], want: str, curr
         lon = el.get("lon") or (el.get("center") or {}).get("lon")
         if not tags.get("name") or lat is None or lon is None:
             continue
-        kind = tags.get("tourism", "hotel")
+        kind = tags.get("tourism", "")
+        if kind not in ("hotel", "hostel", "guest_house", "apartment", "motel", "chalet"):
+            continue   # only places that are stays
         try:
             stars = int(str(tags.get("stars", "0"))[:1])
         except ValueError:
@@ -265,7 +289,7 @@ def pick_stay(elements: list[dict], centre: tuple[float, float], want: str, curr
         return None
     fit, km, kind, stars, tags, lat, lon = sorted(rows, key=lambda r: (r[0], r[1]))[0]
     rooms = math.ceil(max(1, people) / 2)
-    per_night = night_price(kind, currency, stars) * rooms
+    per_night = night_price(kind, currency, stars, city) * rooms
     area = tags.get("addr:suburb") or tags.get("addr:street") or ""
     return StayInfo(name=tags["name"][:80], kind=kind.replace("_", " "), area=area[:60], lat=lat, lon=lon,
                     km_to_stops=round(km, 1), per_night=per_night, nights=nights, total=per_night * nights,
@@ -274,17 +298,39 @@ def pick_stay(elements: list[dict], centre: tuple[float, float], want: str, curr
 
 
 async def find_stay(centre: tuple[float, float], want: str, currency: str, nights: int, people: int,
-                    http: httpx.AsyncClient, timeout: float = 6) -> StayInfo | None:
+                    http: httpx.AsyncClient, timeout: float = 6, city: str = "") -> StayInfo | None:
     from app.tools.places import _fetch_overpass
     for radius in (1500, 4000):
         try:
             elements = await _fetch_overpass(_stay_query(centre[0], centre[1], radius), http, timeout)
         except Exception:
             elements = []
-        stay = pick_stay(elements, centre, want, currency, nights, people)
+        stay = pick_stay(elements, centre, want, currency, nights, people, city)
         if stay:
             return stay
     return None
+
+
+DAILY_ESSENTIALS = {"INR": 700, "USD": 30}   # per person per day: local transport, breakfast, water, a SIM's share
+
+
+def essentials(currency: str, city: str, days: int, people: int) -> float:
+    """What each day costs beyond the plan's stops on a trip away, for the whole group."""
+    base = DAILY_ESSENTIALS["INR" if currency == "INR" else "USD"]
+    rate = 1.0 if currency == "INR" else RATE.get(currency, 1.0)
+    index = STAY_INDEX.get(city, 1.0) if currency == "INR" else 1.0
+    return round(base * rate * index * max(1, days) * max(1, people), -1 if currency == "INR" else 0)
+
+
+def stay_estimate(centre: tuple[float, float], want: str, currency: str, nights: int, people: int,
+                  city: str = "") -> StayInfo:
+    """When no stay could be read off the map, the nights are still priced, so the trip's total is honest."""
+    rooms = math.ceil(max(1, people) / 2)
+    per_night = night_price(want, currency, 0, city) * rooms
+    kind = want.replace("_", " ")
+    return StayInfo(name=f"A {kind} near your stops", kind=kind, lat=centre[0], lon=centre[1], km_to_stops=0,
+                    per_night=per_night, nights=nights, total=per_night * nights, source="estimate",
+                    note=f"Typical price for a {kind} here; I couldn't read hotels off the map just now.")
 
 
 def headers() -> dict:

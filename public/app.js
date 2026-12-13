@@ -268,6 +268,10 @@
         el("p", { class: "drive-costs", text: `About ${money(st.per_night, cur)} a night, ${money(st.total, cur)} for ${st.nights} night${st.nights > 1 ? "s" : ""}.` }),
         st.note && el("p", { class: "hint", text: st.note })));
     }
+    if (p.essentials) {
+      card.append(el("div", { class: "drive essentials" },
+        el("p", { class: "drive-costs", text: `Day-to-day basics (local transport, breakfast, water, a SIM): about ${money(p.essentials, cur)} for the whole trip.` })));
+    }
     card.append(stopList(p, cur, readOnly, e, onChange));
     (p.extra_days || []).forEach((d) => card.append(el("section", { class: "day-two" },
       d.day_label && el("p", { class: "when", text: d.day_label + (d.weather_note ? `. ${d.weather_note}` : "") }),
@@ -280,7 +284,11 @@
     section("Why this shape", [].concat(p.tradeoffs || []));
     section("Worth checking", (p.issues || []).map((i) => i.message));
     if ((e.assumptions || []).length) section("I assumed", e.assumptions);
-    if ((p.sources || []).length) notes.append(el("p", { class: "sources", text: p.sources.join(". ") + "." }));
+    const said = (p.sources || []).filter((x) => !/^https?:\/\//.test(x));
+    const pages = (p.sources || []).filter((x) => /^https:\/\//.test(x));
+    if (said.length) notes.append(el("p", { class: "sources", text: said.join(". ") + "." }));
+    if (pages.length) notes.append(el("p", { class: "sources" }, "Pages read: ",
+      ...pages.map((u, i) => [i ? ", " : "", el("a", { href: u, target: "_blank", rel: "noopener", text: u.replace(/^https:\/\/(www\.)?/, "").split("/")[0] })]).flat()));
     if (notes.childElementCount) card.append(el("details", { class: "why" }, el("summary", { text: "Why this plan" }), notes));
 
     const share = el("button", { type: "button", class: "pill", text: "Share", onclick: async (ev) => {

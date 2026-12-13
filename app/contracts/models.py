@@ -57,6 +57,9 @@ Energy = Literal["low", "medium", "high"]
 
 class Preferences(BaseModel):
     city: str = ""
+    request: str = ""           # the message rewritten as one standalone request (internal, never shown)
+    plan_type: str = ""         # "outing" | "day_trip" | "trip_away"
+    country: str = ""           # set when they named a country, not a city ("Malaysia")
     budget: float = 0           # total, in local currency
     currency: str = "INR"
     hours: float = 0            # time available
@@ -74,6 +77,7 @@ class Preferences(BaseModel):
     step_free: bool = False
     other_constraints: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)   # defaults we filled in, shown to the user
+    travel_queries: list[str] = Field(default_factory=list)  # what getting there, the nights and the days cost
     search_queries: list[str] = Field(default_factory=list)  # what the parser wants searched on the web
     range: list[str] = Field(default_factory=list)  # ISO days to compare before planning; empty for one day
     web_pages: int | None = None  # 0..3 pages of fresh web context the model asked for; None means the default
@@ -232,6 +236,7 @@ class Plan(BaseModel):
     journey: JourneyInfo | None = None   # getting there from the home city, for a trip away
     stay: StayInfo | None = None         # where to stay, for a trip away
     extra_days: list["Plan"] = Field(default_factory=list)   # day two of a weekend away
+    essentials: float = 0     # a trip away: meals and local rides the stops don't cover, every day, for everyone
 
 
 class Route(BaseModel):

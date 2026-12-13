@@ -7,6 +7,7 @@ and the trace says so. Results are cached per warm serverless instance, since pl
 
 import asyncio
 import json
+import os
 import math
 import time
 from pathlib import Path
@@ -20,6 +21,9 @@ from app.tools.geo import USER_AGENT, haversine_km
 # Public Overpass servers, raced: the first good answer wins. Mirrors that answered with HTML error pages
 # (kumi.systems, private.coffee) were dropped. When Overpass is busy, Nominatim's search answers instead.
 OVERPASS = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+OVERPASS_TIMEOUT = float(os.getenv("OVERPASS_TIMEOUT_S", "3.5"))
+OVERPASS_COOLDOWN = float(os.getenv("OVERPASS_COOLDOWN_S", "180"))
+_OVERPASS_DOWN_UNTIL = 0.0   # after a failure, skip Overpass until this time
 NOMINATIM = "https://nominatim.openstreetmap.org/search"
 # interest -> the OpenStreetMap tag Nominatim searches for ("[shop=books]" finds bookshops; plain words often don't)
 NOMINATIM_TERMS = {"walks": "[leisure=park]", "art": "[tourism=museum]", "books": "[shop=books]",
@@ -194,7 +198,7 @@ async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: b
         elements = cached[1]
     else:
         try:
-            elements = await _fetch_overpass(query, http, min(timeout, 4.5))
+            elements = await _fetch_overpass(query, http, min(timeout, OVERPASS_TIMEOUT))
         except Exception:
             # Overpass is often at capacity: fall back to Nominatim's search, a few polite calls
             elements = await _fetch_nominatim(lat, lon, radius, interests, vegetarian, http)
@@ -222,7 +226,13 @@ async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: b
 
 
 async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 9) -> list[dict]:
-    """Ask every public Overpass server at once and take the first good answer."""
+    """Ask every public Overpass server at once and take the first good answer. After every server fails,
+    Overpass is left alone for a few minutes, so later searches go straight to the fallback."""
+    global _OVERPASS_DOWN_UNTIL
+    if time.time() < _OVERPASS_DOWN_UNTIL:
+        raise RuntimeError("Overpass was busy a moment ago; using the fallback.")
+    timeout = min(timeout, OVERPASS_TIMEOUT)
+
     async def one(url: str) -> list[dict]:
         r = await http.post(url, data={"data": query}, headers={"User-Agent": USER_AGENT}, timeout=timeout)
         r.raise_for_status()
@@ -245,6 +255,8 @@ async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 
     finally:
         for t in tasks:
             t.cancel()
+    if error is not None:
+        _OVERPASS_DOWN_UNTIL = time.time() + OVERPASS_COOLDOWN
     raise error or RuntimeError("Overpass returned nothing.")
 
 

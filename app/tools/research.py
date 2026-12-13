@@ -1,0 +1,154 @@
+"""Web research in two steps: Firecrawl finds pages and scrapes them, then a model reads the pages and keeps only
+what the trip needs (fares, stay prices, daily costs, dates, venues, hours), each fact with the page it came from.
+
+The summary goes to the planner (which decides which tools to call and what context to build) and to the writer.
+Pages are cleaned and cut before the model sees them, results are cached, and the number of pages is capped,
+because every scraped page spends Firecrawl credits."""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+
+import httpx
+
+from app.contracts.models import Preferences
+from app.contracts.tool_io import ResearchOut
+from app.core.llm import LLMClient, LLMError
+from app.prompts import load
+
+PAGES = int(os.getenv("RESEARCH_PAGES", "3") or 3)            # pages one trip search scrapes (credits scale with it)
+PAGE_CHARS = int(os.getenv("RESEARCH_PAGE_CHARS", "5000") or 5000)   # what the summariser reads of each page
+MAX_TOKENS = int(os.getenv("RESEARCH_MAX_TOKENS", "1500") or 1500)   # the summary's ceiling
+CACHE_SECONDS = 12 * 3600
+_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_SUMMARY_CACHE: dict[str, tuple[float, ResearchOut]] = {}
+
+TRAVEL_WORDS = re.compile(r"\b(flights?|airfare|fares?|hotels?|hostels?|stay|packages?|visa|trip cost|budget)\b", re.I)
+
+
+def trip_queries(prefs: Preferences, origin: str, city: str) -> list[str]:
+    """One search for a trip away: what getting there, the nights and the days cost. The parser's travel query
+    wins when it gave one."""
+    asked = [q for q in (prefs.travel_queries or []) if q.strip()]
+    if asked:
+        return asked[:1]
+    if prefs.plan_type != "trip_away" or not city:
+        return []
+    when = ""
+    if prefs.date:
+        try:
+            from datetime import date
+            when = " " + date.fromisoformat(prefs.date).strftime("%B %Y")
+        except ValueError:
+            when = ""
+    start = f" from {origin}" if origin and origin.lower() != city.lower() else ""
+    return [f"{city} {prefs.days} day trip cost{start}{when} flights hotel per night food per day budget"]
+
+
+def clean(markdown: str, limit: int = PAGE_CHARS) -> str:
+    """A scraped page with images, link targets and menus taken out, cut to what the summariser reads."""
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", markdown or "")          # images
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)                   # links keep their words
+    text = re.sub(r"https?://\S+", " ", text)
+    lines = [ln.strip() for ln in text.splitlines()]
+    lines = [ln for ln in lines if len(ln) >= 3 and not re.fullmatch(r"[#*_\-|>\s]+", ln)]
+    out = re.sub(r"[ \t]+", " ", "\n".join(lines))
+    return out[:limit]
+
+
+async def scrape_search(query: str, key: str, http: httpx.AsyncClient, timeout: float = 12,
+                        limit: int = PAGES) -> list[dict]:
+    """Firecrawl search with each result scraped in the same call. Returns [{title, url, markdown}]."""
+    hit = _CACHE.get(f"{query}|{limit}")
+    if hit and time.time() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    body = {"query": query, "limit": limit, "sources": ["web"],
+            "scrapeOptions": {"formats": ["markdown"], "onlyMainContent": True}}
+    response = await http.post("https://api.firecrawl.dev/v2/search", json=body, timeout=timeout,
+                               headers={"Authorization": f"Bearer {key}"})
+    response.raise_for_status()
+    data = response.json().get("data")
+    rows = data.get("web", []) if isinstance(data, dict) else (data or [])
+    pages = [{"title": (r.get("title") or "")[:200], "url": r.get("url", ""), "markdown": r.get("markdown") or ""}
+             for r in rows if isinstance(r, dict) and str(r.get("url", "")).startswith("http")]
+    pages = [p for p in pages if p["markdown"].strip()]
+    _CACHE[f"{query}|{limit}"] = (time.time(), pages)
+    return pages
+
+
+def _brief(prefs: Preferences, origin: str, city: str) -> str:
+    return (f"Request: {prefs.request or ''}\n"
+            f"Trip: {prefs.plan_type or 'outing'} in {city}" + (f" from {origin}" if origin else "")
+            + f", {prefs.days} day(s), {prefs.people} people, date {prefs.date or 'not set'}, "
+            f"budget {prefs.budget:g} {prefs.currency} in total, interests {', '.join(prefs.interests) or 'none'}, "
+            f"vegetarian {prefs.vegetarian}, avoid crowds {prefs.avoid_crowds}.")
+
+
+async def summarise(llm: LLMClient, prefs: Preferences, pages: list[dict], origin: str, city: str) -> ResearchOut | None:
+    """One model call reads the pages and returns the trip-relevant facts, each with its page."""
+    pages = [p for p in pages if p.get("markdown")][: PAGES + 3]
+    if not pages:
+        return None
+    key = "|".join(sorted(p["url"] for p in pages)) + "|" + (prefs.request or "")
+    hit = _SUMMARY_CACHE.get(key)
+    if hit and time.time() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    body = "\n\n".join(f"<page n={i + 1} url=\"{p['url']}\" title=\"{p['title']}\">\n{clean(p['markdown'])}\n</page>"
+                       for i, p in enumerate(pages))
+    user = _brief(prefs, origin, city) + "\n\nPages:\n" + body
+    try:
+        out = await llm.chat_contract(load("research"), user, ResearchOut, max_tokens=MAX_TOKENS,
+                                      temperature=0.1, label="research")
+    except LLMError:
+        return None
+    known = {p["url"] for p in pages}
+    out.facts = [f for f in out.facts if f.url in known]   # a fact must point at a page we gave it
+    out.fares = [f for f in out.fares if f.url in known]
+    for band in ("stay_per_night", "daily_spend"):
+        b = getattr(out, band)
+        if b and b.url not in known:
+            setattr(out, band, None)
+    out.sources = [p["url"] for p in pages]
+    _SUMMARY_CACHE[key] = (time.time(), out)
+    return out
+
+
+def as_context(out: ResearchOut | None, limit: int = 6000) -> str:
+    """The research as text for the planner and the writer."""
+    if not out:
+        return ""
+    lines = ["Web research (read from scraped pages; every figure has its page):", out.summary]
+    for f in out.facts:
+        lines.append(f"- {f.text} ({f.url})")
+    for f in out.fares:
+        hi = f" to {f.high:g}" if f.high and f.high > f.low else ""
+        lines.append(f"- Fare, {f.mode}{' one way' if f.one_way else ' return'}: {f.low:g}{hi} {f.currency} ({f.url})")
+    for name, b in (("Stay per night", out.stay_per_night), ("Spending per person per day", out.daily_spend)):
+        if b and b.low:
+            lines.append(f"- {name}: {b.low:g} to {b.high or b.low:g} {b.currency} ({b.url})")
+    return "\n".join(x for x in lines if x)[:limit]
+
+
+def fare_check(out: ResearchOut | None, mode: str, currency: str, estimate_low: float,
+               estimate_high: float) -> tuple[float, float, str] | None:
+    """A one-way fare for this mode from the pages, kept only when it is within 0.4 to 1.6 times our estimate."""
+    if not out:
+        return None
+    mid = (estimate_low + estimate_high) / 2 or estimate_low
+    for f in out.fares:
+        if f.mode != mode or f.currency.upper() != currency.upper() or f.low <= 0:
+            continue
+        low, high = (f.low, f.high or f.low) if f.one_way else (f.low / 2, (f.high or f.low) / 2)
+        if mid and 0.4 * mid <= (low + high) / 2 <= 1.6 * mid:
+            return round(low), round(high), f.url
+    return None
+
+
+def band_check(band, currency: str, estimate: float) -> float | None:
+    """A price band's middle, kept only when it is in the same currency and 0.4 to 2.5 times our estimate."""
+    if not band or not band.low or band.currency.upper() != currency.upper():
+        return None
+    mid = (band.low + (band.high or band.low)) / 2
+    return mid if not estimate or 0.4 * estimate <= mid <= 2.5 * estimate else None

@@ -14,7 +14,7 @@ from app import prompts
 from app.contracts import PlanRequest, Preferences, Question, Route, RouterOut
 from app.core.config import env_float, env_int
 from app.core.llm import LLMClient, LLMError
-from app.tools.geo import KNOWN_CITIES, canonical_city
+from app.tools.geo import COUNTRY_HUBS, KNOWN_CITIES, TRAVEL_HUBS, canonical_city, country_hub, country_of
 
 DEFAULT_BUDGET = {"INR": 2000.0, "USD": 80.0, "EUR": 70.0, "GBP": 60.0}
 DEFAULT_HOURS = env_float("DEFAULT_HOURS", 4.0)
@@ -274,8 +274,41 @@ def parse_days(text: str, cap: bool = True) -> int | None:
     return None
 
 
+DEST_TO_RE = re.compile(r"\b(?:trip|travel|holiday|vacation|fly|flight|getaway|visit|going|go)\s+to\s+([a-z]+(?:\s[a-z]+)?)")
+DEST_RE = re.compile(r"\b([a-z]+)\s+(?:trip|holiday|vacation|getaway|itinerary)\b")
+NOT_A_PLACE = {"day", "days", "week", "weeks", "weekend", "night", "nights", "long", "short", "quick", "road", "solo",
+               "family", "budget", "cheap", "business", "work", "school", "college", "next", "this", "the", "a", "my",
+               "plan", "planning", "honeymoon", "girls", "boys", "friends"}
+LEAVING_RE = re.compile(r"\b(?:from|out of|leaving|travell?ing from|starting from)\s+[a-z]+(?:\s[a-z]+)?")
+
+
+def trip_destination(text: str) -> str | None:
+    """Where a trip goes, read from the words: a country, a place we know, or a "trip to X"."""
+    low = LEAVING_RE.sub(" ", text.lower())
+    for country in sorted(COUNTRY_HUBS, key=len, reverse=True):
+        if re.search(r"\b" + re.escape(country) + r"\b", low):
+            return country.title() if len(country) > 3 else country.upper()
+    for name, info in TRAVEL_HUBS.items():
+        for alias in info["aliases"]:
+            if len(alias) > 3 and re.search(r"\b" + re.escape(alias) + r"\b", low):
+                return name
+    for rx in (DEST_TO_RE, DEST_RE):   # "trip to goa" first; "a goa trip" only when no "to" is there
+        for m in rx.finditer(low):
+            words = m.group(1).split()
+            while words and words[-1] in TRIP_WORDS | NOT_A_PLACE | {"for", "in", "from", "of", "with", "on", "under"}:
+                words.pop()
+            if words and words[0] not in TRIP_WORDS and words[0] not in NOT_A_PLACE:
+                return canonical_city(" ".join(words))
+    return None
+
+
 def parse_city(text: str) -> str | None:
     low = text.lower()
+    if re.search(r"\b(trip|travel|holiday|vacation|fly|flight|getaway|itinerary)\b", low):
+        dest = trip_destination(text)
+        if dest:
+            return dest
+        # no destination named ("day trip from Bangalore"): the home city is the base the trip is planned from
     for name in KNOWN_CITIES:
         for alias in KNOWN_CITIES[name]["aliases"]:
             if re.search(r"\b" + re.escape(alias) + r"\b", low):
@@ -286,6 +319,26 @@ def parse_city(text: str) -> str | None:
 
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+
+FULL_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
+               "october", "november", "december"]
+MONTH_ONLY_RE = re.compile(r"\b(?:in|during|for|early|mid|late|this|next|around|by)\s+(?:the\s+)?("
+                           + "|".join(FULL_MONTHS + [m for m in MONTHS if m != "may"]) + r")\b")
+
+
+def month_only(low: str, today: date) -> date | None:
+    """"in feb" or "during March" with no day: the first Saturday of that month, this year or next."""
+    m = MONTH_ONLY_RE.search(low)
+    if not m:
+        return None
+    month = MONTHS.index(m.group(1)[:3]) + 1
+    year = today.year if month >= today.month else today.year + 1
+    first = date(year, month, 1)
+    sat = first + timedelta(days=(5 - first.weekday()) % 7)
+    if sat < today:   # this month, already under way: the coming Saturday
+        sat = today + timedelta(days=(5 - today.weekday()) % 7)
+    return sat
 
 
 def parse_day(text: str, today: date) -> date | None:
@@ -309,6 +362,9 @@ def parse_day(text: str, today: date) -> date | None:
             return found if found >= today else date(today.year + 1, found.month, found.day)
         except ValueError:
             return None
+    month = month_only(low, today)
+    if month:
+        return month
     if re.search(r"\b(today|tonight|this evening|this afternoon|right now)\b", low):
         return today
     if re.search(r"\bday after tomorrow\b", low):
@@ -534,6 +590,31 @@ def looks_like_edit(req: PlanRequest) -> bool:
     return bool(req.previous and req.previous.stop_ids) and any(w in low for w in EDIT_WORDS)
 
 
+def starts_fresh(req: PlanRequest, rules: Preferences, m: dict) -> bool:
+    """Normalisation for a follow-up: with a plan on screen, a message that names another city or country,
+    or a different trip length, is a new request. Edits ("cheaper", "start at 6") keep the plan."""
+    if not (req.previous and req.text.strip()):
+        return False
+    old = req.previous.prefs or {}
+    old_city = canonical_city(str(old.get("city") or "")).lower()
+    new_city = canonical_city(str(rules.city or m.get("city") or "")).lower()
+    if new_city and old_city and new_city != old_city:
+        return True
+    low = req.text.lower()
+    place = re.search(r"\b(?:trip|travel|holiday|vacation|fly|flight)s?\s+to\s+([a-z]+)|\b([a-z]+)\s+(?:trip|holiday|vacation)\b", low)
+    word = next((g for g in (place.groups() if place else ()) if g), "")
+    if word and word not in TRIP_WORDS and canonical_city(word).lower() != old_city:
+        return True
+    new_days = parse_days(req.text) or (m.get("days") if isinstance(m.get("days"), int) else None)
+    asks_new = re.search(r"\b(plan|trip|holiday|vacation|itinerary)\b", low) and not re.search(
+        r"\b(make it|instead|change|same)\b", low)
+    return bool(asks_new and new_days and new_days != int(old.get("days") or 1))
+
+
+TRIP_WORDS = {"a", "the", "my", "our", "day", "weekend", "short", "long", "road", "family", "quick", "this", "that",
+              "next", "same", "whole", "full", "one", "two", "days", "week", "beach", "hill", "solo", "group", "work"}
+
+
 def help_reply(app: str, req: PlanRequest, examples: list[str]) -> str:
     """A fallback for help when the model is unavailable. First turn: a short intro. Later: one line."""
     if req.history:
@@ -603,8 +684,14 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if req.lat is not None and req.lon is not None:
         from app.tools.geo import nearest_city
         near = nearest_city(req.lat, req.lon)
-    city_raw = _first(answers.get("city"), req.city, mval("city", str), rules.city, near, b.city)
+    request = (mval("normalized", str) or "").strip()
+    named_country = mval("country", str) or ""
+    city_raw = _first(answers.get("city"), req.city, mval("city", str), named_country or None, rules.city,
+                      parse_city(request) if request else None, near, b.city)
     city = canonical_city(city_raw) if city_raw else ""
+    hub = country_hub(city)
+    if hub:
+        named_country, city = city, hub
 
     ans_budget, ans_cur = parse_budget(answers.get("budget", "")) if answers.get("budget") else (None, None)
     if answers.get("budget") and ans_budget is None:
@@ -663,12 +750,19 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         or parse_day(req.text, today)
     if plan_day is None and b.date:
         plan_day = date.fromisoformat(b.date)
+    if plan_day is None and request:
+        plan_day = parse_day(request, today)
+    picked_month = month_only(req.text.lower(), today) or (month_only(request.lower(), today) if request else None)
+    if picked_month and plan_day == picked_month:
+        notes.append(f"You gave a month, not dates, so I started on {picked_month.strftime('%a %d %b')}. "
+                     "I couldn't compare fares across dates, so check a few days either side for cheaper flights.")
     # a span ("this weekend", "20 to 24 Dec") is compared day by day later; a day picked in the UI pins it
     span = [] if (answers.get("day") or req.day) else (parse_range(req.text, today)
                                                        or parse_range(mval("day", str) or "", today))
     if not span and mval("day_end", str) and mval("day", str):   # the model read a stay: "Sat and Sun"
         span = parse_range(f"{mval('day', str)} and {mval('day_end', str)}", today)
-    stay_days = parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None) or 0
+    stay_days = (parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None)
+                 or parse_days(request) or 0)
     if span:
         plan_day = span[0]
         consecutive = all((b2 - a2).days == 1 for a2, b2 in zip(span, span[1:]))
@@ -703,6 +797,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         step_free=flag("step_free", STEP_FREE_WORDS),
         other_constraints=(strs(m.get("other_constraints"), 4) or b.other_constraints)[:4],
         search_queries=strs(m.get("search_queries"), 2, 120),
+        travel_queries=strs(m.get("travel_queries"), 1, 160),
         web_pages=_pages(m.get("web_pages")),
         range=[d.isoformat() for d in span],
         people=_people(answers.get("people"), req.text, m.get("people"), occasion, b.people if base else None),
@@ -711,7 +806,10 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
               or (m.get("trip") if m.get("trip") in ("city", "day_trip", "weekend") else "") or (b.trip if base else "")),
         must_include=musts,
         sun_event=sun_event,
-        origin=_origin(m.get("origin"), req.text, city, b.origin if base else ""),
+        origin=_origin(answers.get("origin") or m.get("origin"), req.text + "\n" + request, city,
+                       b.origin if base else ""),
+        request=request[:400],
+        country=named_country[:60],
         travel_mode=find_mode(req.text) or (b.travel_mode if base else ""),
     )
     given_start = bool(prefs.start_time)   # said by them, the form or the model; not worked back from an end time
@@ -722,13 +820,25 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     del day_text
 
     from app.tools import moods as mood_tool
-    days = parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None)
+    days = (parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None)
+            or (parse_days(request) if request else None))
     asked_days = parse_days(req.text, cap=False) or 0
     if asked_days > MAX_DAYS:
         notes.append(f"I plan up to {MAX_DAYS} days at a time, so this covers the first {MAX_DAYS}.")
     prefs.days = max(1, min(MAX_DAYS, days or (b.days if base else 1)))
     if prefs.days >= 3 or (prefs.days == 2 and prefs.trip != "weekend"):
         prefs.trip = "city"      # a longer stay is planned day by day where you are going
+    home = prefs.origin or (near or "")
+    abroad = bool(prefs.city and home and country_of(prefs.city) and country_of(home)
+                  and country_of(prefs.city) != country_of(home)) or bool(named_country)
+    said = m.get("plan_type") if m.get("plan_type") in ("outing", "day_trip", "trip_away") else ""
+    trip_words = re.search(r"\b(trip|travel|holiday|vacation|fly|flight|itinerary|getaway)\b", (req.text + " " + request).lower())
+    if prefs.days >= 2 and (abroad or prefs.origin or trip_words or said == "trip_away"):
+        prefs.plan_type = "trip_away"
+    elif prefs.trip == "day_trip" or said == "day_trip":
+        prefs.plan_type = "day_trip"
+    else:
+        prefs.plan_type = said or ("trip_away" if prefs.days >= 2 and prefs.trip == "weekend" else "outing")
     picked_moods = mood_tool.known(list(req.moods) + strs(m.get("moods"), 3, 30)
                                    + mood_tool.from_answer(answers.get("mood", "")))
     if picked_moods or base is None:
@@ -745,10 +855,20 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
                                   options=["Bangalore", "Mumbai", "Delhi", "Hyderabad", "Pune"]))
     if base is None and "mood" not in asked and not has_intent(req, prefs):
         questions.append(mood_question())
+    leaving_known = bool(prefs.origin or near or (req.previous and (req.previous.prefs or {}).get("city")))
+    if prefs.plan_type == "trip_away" and not leaving_known and "origin" not in asked:
+        questions.append(Question(id="origin", text="Which city are you travelling from?",
+                                  options=["Bangalore", "Mumbai", "Delhi", "Hyderabad", "Chennai"]))
     if not prefs.budget and "budget" not in asked:
         cur = "₹" if prefs.currency == "INR" else ""
-        questions.append(Question(id="budget", text="Roughly how much do you want to spend?",
-                                  options=[f"{cur}500", f"{cur}1000", f"{cur}2000", f"{cur}5000"]))
+        if prefs.plan_type == "trip_away":
+            taps = ([f"{cur}15000", f"{cur}30000", f"{cur}60000", f"{cur}100000"] if prefs.currency == "INR"
+                    else ["500", "1000", "2000", "4000"])
+            questions.append(Question(id="budget", text="Roughly how much for the whole trip, travel and stay included?",
+                                      options=taps))
+        else:
+            questions.append(Question(id="budget", text="Roughly how much do you want to spend?",
+                                      options=[f"{cur}500", f"{cur}1000", f"{cur}2000", f"{cur}5000"]))
     if (not time_given and "hours" not in asked and prefs.days == 1
             and prefs.trip not in ("weekend", "day_trip")):
         questions.append(Question(id="hours", text="How much time do you have?",
@@ -769,7 +889,13 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         prefs.budget = DEFAULT_BUDGET.get(prefs.currency, 2000.0) * (prefs.days if long_stay else 1)
         prefs.assumptions.append(f"No budget given, so I planned for about {fmt_money(prefs.budget, prefs.currency)}"
                                  + (f" across {prefs.days} days." if long_stay else "."))
-    if long_stay:
+    if named_country:
+        prefs.assumptions.append(f"{named_country} is a country, so I started the trip in {prefs.city}. "
+                                 f"Name another city there and I'll plan that instead.")
+    if prefs.plan_type == "trip_away":
+        prefs.assumptions.append(f"The {fmt_money(prefs.budget, prefs.currency)} covers getting there and back, "
+                                 f"the nights and each day's spending.")
+    elif long_stay:
         prefs.assumptions.append("The budget covers what you do and eat each day; stays and getting there aren't included.")
     away = prefs.trip in ("day_trip", "weekend")
     if long_stay and prefs.hours and prefs.hours > 12:
@@ -943,6 +1069,9 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
         route.intent, route.edit = "edit", req.text[:160]
     if route.intent == "edit" and not (req.previous and req.previous.stop_ids):
         route.intent = "plan"
+    fresh = bool(req.previous) and route.intent != "edit" or starts_fresh(req, rules, m)
+    if route.intent == "edit" and starts_fresh(req, rules, m):
+        route.intent, route.edit = "plan", ""   # a new place or trip length is a new request, not a change
     if req.answers and route.intent in ("help", "chat"):
         route.intent, route.scope = "plan", "in"  # answering our question is always a plan request
     if route.scope == "partial":
@@ -954,4 +1083,9 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
         except ValueError:
             base = None
     prefs, questions = merge(req, rules, model, today, base)
+    old_city = canonical_city(str((req.previous.prefs or {}).get("city") or "")) if req.previous else ""
+    if (fresh and route.intent == "plan" and old_city and prefs.city and not prefs.origin
+            and canonical_city(prefs.city).lower() != old_city.lower() and req.lat is None):
+        prefs.origin = old_city   # planning somewhere new from the city we just planned in
+        prefs.assumptions.append(f"I took {old_city} as where you're travelling from.")
     return prefs, questions, how, route

@@ -1,0 +1,96 @@
+{
+  "about": "Five trips with price bands taken from published guides (December 2026). Per person, in INR, unless marked. The test scores the planner's cost arithmetic against them with every outside service faked, so it runs offline.",
+  "trips": [
+    {
+      "id": "malaysia-7d",
+      "text": "Plan a 7 day trip to Malaysia in February from Bangalore, budget 80000",
+      "answers": {},
+      "people": 1,
+      "days": 7,
+      "budget": 80000,
+      "expect": {
+        "city": "Kuala Lumpur",
+        "journey_mode": "flight",
+        "journey_round_trip": [16000, 32000],
+        "stay_per_night": [1500, 5000],
+        "trip_total_min": 45000,
+        "trip_total_max": 80000
+      },
+      "sources": [
+        "Esquire India, Malaysia 5-day budget: flights 16-22k return, hotel 1.5-2k a night, food 1-1.4k a day, transport 500-800 a day",
+        "Cheapflights, Bangalore to Kuala Lumpur from 13,040 return; Air India from 15,742"
+      ]
+    },
+    {
+      "id": "bangkok-5d",
+      "text": "5 day trip to Bangkok from Mumbai, 70000 budget",
+      "answers": {},
+      "people": 1,
+      "days": 5,
+      "budget": 70000,
+      "expect": {
+        "city": "Bangkok",
+        "journey_mode": "flight",
+        "journey_round_trip": [18000, 42000],
+        "stay_per_night": [1500, 4600],
+        "trip_total_min": 40000,
+        "trip_total_max": 70000
+      },
+      "sources": [
+        "EaseMyTrip Bangkok budget: Mumbai to Bangkok about 20k one way, Thai Airways from 31,279 return; 3-star 2.3-4.6k a night; food 700-2,500 a day; budget total 42-45k, mid-range 64-70k"
+      ]
+    },
+    {
+      "id": "goa-3d",
+      "text": "plan a 3 day trip to goa from Bangalore under 15000",
+      "answers": {},
+      "people": 1,
+      "days": 3,
+      "budget": 15000,
+      "expect": {
+        "city": "Goa",
+        "journey_round_trip": [1400, 7000],
+        "stay_per_night": [600, 3000],
+        "trip_total_min": 7000,
+        "trip_total_max": 15000
+      },
+      "sources": [
+        "EaseMyTrip Goa from Bangalore: bus 1,800 return, sleeper train 1,600 return, AC train 4,000, flight about 5k off-season; hostel 700-1,200; food about 900 a day; total about 10.5k"
+      ]
+    },
+    {
+      "id": "jaipur-2d",
+      "text": "weekend trip to jaipur from delhi, 2 days, 10000 budget",
+      "answers": {},
+      "people": 1,
+      "days": 2,
+      "budget": 10000,
+      "expect": {
+        "city": "Jaipur",
+        "journey_round_trip": [800, 4000],
+        "stay_per_night": [600, 3500],
+        "trip_total_min": 3500,
+        "trip_total_max": 10000
+      },
+      "sources": [
+        "Delhi to Ajmer chair car 1,005-1,250 (Jaipur is on the way, about 700-1,000 one way)",
+        "budgetyourtrip Jaipur: 839-1,918 a day per person"
+      ]
+    },
+    {
+      "id": "bangalore-brief",
+      "text": "Bangalore, 2000 budget, 4 hours, tired but want something fun, food music walks, vegetarian, avoid crowds",
+      "answers": {},
+      "people": 1,
+      "days": 1,
+      "budget": 2000,
+      "expect": {
+        "city": "Bangalore",
+        "journey_round_trip": [0, 0],
+        "trip_total_min": 300,
+        "trip_total_max": 2000
+      },
+      "sources": ["The Bitscale brief: a 4-hour outing on 2,000"]
+    }
+  ]
+}
