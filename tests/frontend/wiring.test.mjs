@@ -38,3 +38,18 @@ test("a stop's reason and the plan summary are always in the card, so the writer
   assert.match(js, /class: "stop-why", "data-why": s\.candidate_id/);
   assert.match(js, /class: "plan-summary", text: p\.summary \|\| ""/);
 });
+
+test("one question at a time: Send stays off until the running answer is done or failed", () => {
+  const send = js.slice(js.indexOf("async function send("), js.indexOf("// The writer agent streams"));
+  // a second send while one runs is refused, never by cancelling the running one
+  assert.match(send, /if \(busy\) \{ note\(WAIT_NOTE\); return; \}/);
+  assert.doesNotMatch(send, /controller\.abort\(\)/);
+  // the button is switched off when a request starts and back on only by that same request
+  assert.match(js, /function setBusy\(on\) \{ busy = on; \$\("go"\)\.disabled = on;/);
+  assert.match(send, /setBusy\(true\)/);
+  assert.match(send, /finally \{[^}]*if \(mine === reqId\) setBusy\(false\)/);
+  // Enter or Send while busy keeps the typed text and says why
+  const submit = js.slice(js.indexOf('form.addEventListener("submit"'), js.indexOf('$("newChat").addEventListener'));
+  assert.ok(submit.indexOf("if (busy)") < submit.indexOf('text.value = ""'));
+  assert.match(html, /id="go"/);
+});

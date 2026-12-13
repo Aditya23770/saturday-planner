@@ -85,6 +85,7 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
   background: var(--accent); color: var(--accent-ink); display: grid; place-items: center;
 }
 .send svg { width: 20px; height: 20px; }
+.send:disabled { opacity: .4; cursor: not-allowed; }
 .tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
 .occasions { display: contents; }
 .pill, .chip {
