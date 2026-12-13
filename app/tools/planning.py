@@ -123,6 +123,16 @@ def covers(c: Candidate, interest: str) -> bool:
     return c.category in interest_categories(interest) or interest in [t.lower() for t in c.tags]
 
 
+def serves_must(c: Candidate, prefs: Preferences) -> bool:
+    """True when the stop is what a must-have ("a movie", "an aarti") asked for: budget trims keep it."""
+    from app.orchestrator.report import MUST_CHECK
+    for must in prefs.must_include:
+        interest, cats = MUST_CHECK.get(must, ("", None))
+        if interest and (c.category in cats if cats else covers(c, interest)):
+            return True
+    return False
+
+
 def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], weather: dict) -> list[Issue]:
     issues: list[Issue] = []
     wd = weekday(prefs)
@@ -174,12 +184,16 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
     used = [candidates[s.candidate_id] for s in plan.stops if s.candidate_id in candidates]
     people = max(1, prefs.people)
     affordable = [c for c in candidates.values() if c.cost_pp * people <= budget / 2]
+    # money a swap could free: what the plan has left plus the stops no must-have depends on
+    room = max(0.0, budget - plan.total_cost) + sum(c.cost_pp * people for c in used if not serves_must(c, prefs))
     for interest in prefs.interests:
         cats = interest_categories(interest)
-        if (cats and any(covers(c, interest) for c in affordable) and not any(covers(c, interest) for c in used)
-                and prefs.hours >= 3):
-            add("missing_interest", "error", f"You asked for {interest}, and there are options for it nearby, "
-                                             f"but no stop covers it.")
+        options = [c for c in affordable if covers(c, interest)]
+        if cats and options and not any(covers(c, interest) for c in used) and prefs.hours >= 3:
+            fits = min(c.cost_pp for c in options) * people <= room
+            add("missing_interest", "error" if fits else "warning",
+                f"You asked for {interest}, and there are options for it nearby, but no stop covers it."
+                + ("" if fits else " Adding one would go over the budget."))
     food_stops = sum(1 for s in plan.stops if s.kind == "food")
     if len(plan.stops) >= 3 and food_stops > (len(plan.stops) + 1) // 2 and set(prefs.interests) - {"food"}:
         add("food_heavy", "error", f"{food_stops} of {len(plan.stops)} stops are places to eat; "
@@ -295,18 +309,35 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
     picks = _fit_time(picks, prefs, city)
     plan = schedule(picks, prefs, city)
     while plan.total_cost > prefs.budget and picks:
-        priciest = max(range(len(picks)), key=lambda k: picks[k][0].cost_pp)
         taken = {c.id for c, _, _ in picks}
-        cheaper = [c for c in pool if c.id not in taken and c.cost_pp < picks[priciest][0].cost_pp]
-        if cheaper:   # swap the priciest stop for the cheapest one left before giving up a stop
-            lost = [i for i in prefs.interests if covers(picks[priciest][0], i)]
-            alt = min(cheaper, key=lambda c: (-sum(covers(c, i) for i in lost), c.cost_pp,
-                                              -_score(c, prefs, None, weather, 0, city)))
-            picks[priciest] = (alt, alt.duration_min, _why(alt, prefs, 0))
-        elif len(picks) > 1:
-            picks.pop(priciest)
-        else:
-            break
+        swapped = False
+        # cheapen the priciest stop first; a must-have stop ("a movie") only swaps for another place that serves it
+        for k in sorted(range(len(picks)), key=lambda j: -picks[j][0].cost_pp):
+            cur = picks[k][0]
+            must = serves_must(cur, prefs)
+            cheaper = [c for c in pool if c.id not in taken and c.cost_pp < cur.cost_pp
+                       and (not must or serves_must(c, prefs))]
+            if cheaper:
+                lost = [i for i in prefs.interests if covers(cur, i)]
+                alt = min(cheaper, key=lambda c: (-sum(covers(c, i) for i in lost), c.cost_pp,
+                                                  -_score(c, prefs, None, weather, 0, city)))
+                picks[k] = (alt, alt.duration_min, _why(alt, prefs, 0))
+                swapped = True
+                break
+        if not swapped:
+            free = [k for k in range(len(picks)) if not serves_must(picks[k][0], prefs)]
+            if len(picks) > 2 and free:
+                picks.pop(max(free, key=lambda k: picks[k][0].cost_pp))
+            elif len(picks) > 1:   # nothing left to trim but the must-have itself: budget wins
+                priciest = max(range(len(picks)), key=lambda k: picks[k][0].cost_pp)
+                cheaper = [c for c in pool if c.id not in taken and c.cost_pp < picks[priciest][0].cost_pp]
+                if cheaper:
+                    alt = min(cheaper, key=lambda c: (c.cost_pp, -_score(c, prefs, None, weather, 0, city)))
+                    picks[priciest] = (alt, alt.duration_min, _why(alt, prefs, 0))
+                else:
+                    picks.pop(priciest)
+            else:
+                break
         picks = _fit_time(picks, prefs, city)
         plan = schedule(picks, prefs, city)
     shut = {s.candidate_id for s in plan.stops

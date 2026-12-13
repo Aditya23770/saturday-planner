@@ -196,3 +196,13 @@ def test_bench_full_run_scores_even_when_the_model_fails(monkeypatch, world, set
     out = asyncio.run(go())
     row = out["results"][0]
     assert out["cases"] == 1 and "score" in row and row.get("by_model") is False
+
+
+def test_end_time_survives_a_clarifying_question():
+    from datetime import date
+    from app.contracts import PlanRequest
+    from app.tools import preferences as pref_tool
+    req = PlanRequest(text="Pune sunrise trek on Saturday, ₹1500, back by noon")
+    prefs, _ = pref_tool.merge(req, pref_tool.rule_preferences(req), {"city": "Pune", "start_time": "05:00", "hours": 7},
+                               date(2026, 12, 13))
+    assert prefs.end_by == "12:00"

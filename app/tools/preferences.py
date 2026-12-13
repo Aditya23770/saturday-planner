@@ -748,6 +748,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if base is None and not answers:
         questions = quick_questions(req, prefs, m)
         if questions:
+            prefs.end_by = end_at or (window[1] if window else "")   # kept for when the answer comes back
             return prefs, questions
 
     if base is not None:

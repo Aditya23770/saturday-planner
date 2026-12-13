@@ -53,3 +53,27 @@ def test_children_words_reach_the_plan(settings, world):
     e = final_plan(run(PlanRequest(text="Bangalore Saturday, 4 hours, ₹3000, with my 6 year old and wife"),
                        settings, world))
     assert e["prefs"]["kids"] is True and "kids" in e["prefs"]["interests"]
+
+
+def test_tight_budget_keeps_the_movie_and_two_stops():
+    cinema = place("m", "PVR Forum", "activity", "cinema", cost=350)
+    cinema.duration_min = 150
+    food, cafe, park = (place("f", "Grill House", "food", "restaurant", cost=450),
+                        place("c", "Chai Point", "food", "cafe", cost=60), place("k", "Cubbon Park", "activity", "park", cost=0))
+    p = prefs(budget=1500, people=3, hours=4, start_time="17:00", interests=["movies"], must_include=["a movie"])
+    ruled = planning.rule_plan(p, [cinema, food, cafe, park], {}, "Bangalore")
+    ids = [s.candidate_id for s in ruled.stops]
+    assert "m" in ids and len(ids) >= 2
+    assert ruled.total_cost <= 1500
+
+
+def test_an_extra_interest_the_budget_cannot_cover_is_only_a_warning():
+    cinema = place("m", "PVR Forum", "activity", "cinema", cost=350)
+    cinema.duration_min = 150
+    park, pub = place("k", "Cubbon Park", "activity", "park", cost=0), place("p", "Toit", "activity", "pub", cost=200)
+    p = prefs(budget=1500, people=3, hours=4, start_time="17:00", interests=["movies", "nightlife"],
+              must_include=["a movie"])
+    plan = planning.schedule([(cinema, 150, ""), (park, 60, "")], p, "Bangalore")
+    issues = planning.validate(plan, p, {x.id: x for x in (cinema, park, pub)}, {})
+    missing = [i for i in issues if i.code == "missing_interest"]
+    assert missing and missing[0].severity == "warning"
