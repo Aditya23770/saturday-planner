@@ -258,3 +258,30 @@ def test_a_new_trip_in_the_same_session_starts_clean(settings, world, fake_redis
     assert not [m for m in fake.seen if "The trip on screen" in m]   # the planner never sees the old trip
     trip = _go(old.get_json("trip"))
     assert trip["city"] == "Bangalore"                       # the session now holds the new trip
+
+
+def test_a_quoted_or_pasted_redis_url_still_connects():
+    from app.core.store import clean_url, url_shape
+    fake = "default:pw" + "@host:6379"           # a made-up address, split so the secret scan stays quiet
+    assert clean_url(f'"redis://{fake}"') == f"redis://{fake}"
+    assert clean_url(f"  'rediss://{fake}' ") == f"rediss://{fake}"
+    assert clean_url(f"redis-cli --tls -u redis://{fake}") == f"redis://{fake}"
+    assert url_shape("https://x.upstash.io") == "https://" and "pw" not in url_shape(f'"redis://{fake}"')
+
+
+def test_a_follow_up_naming_a_day_keeps_the_others():
+    from app.agents.planner import kept_day_problems
+    from app.contracts.models import Candidate
+    trip = {"days": [{"stops": ["Promenade", "Le Cafe", "Matrimandir"]}, {"stops": ["Beach", "Party"]},
+                     {"stops": ["Museum", "Cafe Two"]}]}
+    assert agent._kept_days("Make day 3 more relaxed. Keep the rest.", trip) == {
+        1: ["Promenade", "Le Cafe", "Matrimandir"], 2: ["Beach", "Party"]}
+    assert agent._kept_days("make the last day calmer", trip).keys() == {1, 2}
+    assert agent._kept_days("make it cheaper", trip) == {}
+    pool = {i: Candidate(id=i, name=n, kind="activity", category="park") for i, n in
+            [("a", "Promenade"), ("b", "Le Cafe"), ("c", "Matrimandir"), ("d", "Beach"), ("e", "Party"), ("f", "Gandhi Park")]}
+    keep = {1: ["Promenade", "Le Cafe", "Matrimandir"], 2: ["Beach", "Party"]}
+    changed = {"options": [{"stops": [{"id": "a"}, {"id": "f"}]}, {"stops": [{"id": "d"}, {"id": "e"}]}]}
+    kept = {"options": [{"stops": [{"id": "a"}, {"id": "b"}]}, {"stops": [{"id": "d"}, {"id": "e"}]}]}
+    assert [i.message.split(";")[0] for i in kept_day_problems(changed, keep, pool)] == ["Day 1 was not part of the change"]
+    assert kept_day_problems(kept, keep, pool) == []

@@ -29,12 +29,34 @@ _NAME = re.compile(r"^[A-Za-z0-9_.:,|-]{1,160}$")
 _CLIENTS: dict[str, object] = {}
 
 
+def clean_url(url: str) -> str:
+    """The redis:// address inside what was pasted: spaces, quotes or a whole `redis-cli -u ...` line around it."""
+    u = (url or "").strip().strip("\"'").strip()
+    m = re.search(r"rediss?://[^\s\"']+", u)
+    return m.group(0) if m else u
+
+
+def url_shape(url: str) -> str:
+    """What kind of address it is, for the logs, without any of the address itself (it holds a password)."""
+    m = re.match(r"\s*[\"']?([A-Za-z][A-Za-z0-9+.-]{0,15})://", url or "")
+    return f"{m.group(1).lower()}://" if m else "no scheme"
+
+
+_WARNED: set[str] = set()
+
+
 def _client(url: str):
     """One connection pool per URL for the life of the function instance."""
     if url not in _CLIENTS:
         import redis.asyncio as redis   # imported here so the app runs without the package when Redis is off
-        _CLIENTS[url] = redis.from_url(url, decode_responses=True, socket_timeout=2.5, socket_connect_timeout=2.5,
-                                       health_check_interval=30)
+        try:
+            _CLIENTS[url] = redis.from_url(clean_url(url), decode_responses=True, socket_timeout=2.5,
+                                           socket_connect_timeout=2.5, health_check_interval=30)
+        except ValueError:
+            if url not in _WARNED:
+                _WARNED.add(url)
+                logger.warning("REDIS_URL is not a redis:// or rediss:// address (it starts with %s)", url_shape(url))
+            raise
     return _CLIENTS[url]
 
 

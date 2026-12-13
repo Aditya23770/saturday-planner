@@ -411,6 +411,24 @@ def _day_problems(data: dict, prefs: Preferences, by_id: dict, weather: dict, ci
     return out
 
 
+def kept_day_problems(data: dict, keep: dict[int, list[str]], by_id: dict[str, Candidate]) -> list[Issue]:
+    """The days a follow-up did not name keep their places: all but one of them may stay, never fewer."""
+    out = []
+    opts = planning.options_of(data)
+    for k, names in sorted(keep.items()):
+        if not names:
+            continue
+        got = set()
+        if k - 1 < len(opts):
+            picks, _ = planning.picks_from_model(opts[k - 1], by_id)
+            got = {c.name.strip().lower() for c, _, _ in picks}
+        kept = [n for n in names if n.strip().lower() in got]
+        if len(kept) < max(1, len(names) - 1):
+            out.append(Issue(code="changed_kept_day", severity="error",
+                             message=f"Day {k} was not part of the change; keep its places: {', '.join(names[:5])}."))
+    return out
+
+
 # ---------- the loop ----------
 
 @dataclass
@@ -425,7 +443,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
               persona: str = "", change: str = "", on_screen: list[str] | None = None, options: int = 1,
               max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
               label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = "", days: int = 1,
-              follow_up: str = "", store=None):
+              follow_up: str = "", store=None, keep: dict[int, list[str]] | None = None):
     box = Toolbox(prefs, candidates, weather, city, kit, store)
     n = 1 if change else max(1, min(options, 7 if days > 1 else 3))
     context = planning.compose_input(prefs, candidates, weather, change, on_screen)
@@ -563,6 +581,8 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         errors = [i for i in issues if i.severity == "error"]
         # a stay of several days: the planner owns every day, so its later days are held to the checks too
         day_errors = _day_problems(data, prefs, box.by_id, weather, city, days) if days > 1 and not change else []
+        if keep and days > 1:   # a follow-up that names some days leaves the other days as they were
+            day_errors = day_errors + kept_day_problems(data, keep, box.by_id)
         if not errors and day_errors and check_fixes >= retries:
             day_errors = []   # day 1 is good; the days that still fail are rebuilt from the places left
         if not errors and day_errors:

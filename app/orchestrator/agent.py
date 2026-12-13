@@ -711,7 +711,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                             max_tokens=(min(6000, settings.compose_max_tokens + 450 * (prefs.days - 1))
                                                         if long_stay else settings.compose_max_tokens),
                                             kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up,
-                                            store=store,
+                                            store=store, keep=_kept_days(follow_up, trip) if remembered else None,
                                             label="Changing the plan" if is_edit else "Planning with tools"):
             if isinstance(item, tuple):
                 result = item[1]
@@ -811,6 +811,16 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             plan.sources.append("Travel times and fares are typical estimates, worked out from the distance")
     if notes:
         plan.sources.extend(u for u in notes.sources[:4] if u not in plan.sources)
+    if prefs.budget_assumed and (long_stay or journey):
+        # no budget given: the picked figure is a guess, so it grows to fit the trip once real prices are in
+        spend = (plan.total_cost + sum(d.total_cost for d in plan.extra_days) + plan.essentials
+                 + (plan.journey.round_trip_total if plan.journey else 0) + (plan.stay.total if plan.stay else 0))
+        if spend > trip_total:
+            step_to = 1000 if prefs.currency == "INR" else 10
+            grown = -(-spend // step_to) * step_to
+            prefs.assumptions = [a.replace(fmt_money(trip_total, prefs.currency), fmt_money(grown, prefs.currency))
+                                 if a.startswith("No budget given") else a for a in prefs.assumptions]
+            trip_total = grown
     total = trip_total if long_stay or journey else prefs.budget
     follow_ups = nudge_tool.build(plan, prefs, candidates, by_id, wx, budget_total=total,
                                   trip_text=req.text if journey else "",
@@ -849,6 +859,25 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     except Exception:
         pass
     yield {"type": "done", "stats": _stats(started, llm)}
+
+
+_NUMBER_WORDS = {"one": 1, "first": 1, "two": 2, "second": 2, "three": 3, "third": 3, "four": 4, "fourth": 4,
+                 "five": 5, "fifth": 5, "six": 6, "sixth": 6, "seven": 7, "seventh": 7}
+
+
+def _kept_days(change: str, trip: dict | None) -> dict[int, list[str]]:
+    """The days a follow-up leaves alone, with their places. "Make day 3 calmer" keeps days 1 and 2; a change
+    that names no day ("make it cheaper") is for the whole trip, so no day is held."""
+    days = (trip or {}).get("days") or []
+    low = (change or "").lower()
+    named = {int(n) for n in re.findall(r"\bday\s*(\d)\b", low)}
+    named |= {_NUMBER_WORDS[w] for w in re.findall(r"\bday\s+(one|two|three|four|five|six|seven)\b", low)}
+    named |= {_NUMBER_WORDS[w] for w in re.findall(r"\b(first|second|third|fourth|fifth|sixth|seventh)\s+day\b", low)}
+    if re.search(r"\b(last|final)\s+day\b", low) and days:
+        named.add(len(days))
+    if not named:
+        return {}
+    return {n: list(d.get("stops") or []) for n, d in enumerate(days, 1) if n not in named and d.get("stops")}
 
 
 def _digest(*parts) -> str:
