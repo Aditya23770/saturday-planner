@@ -104,6 +104,23 @@ def _ms(t0: float) -> int:
 
 # ---------- the tools the planner can call ----------
 
+BATCH = 4   # most items one batched call may carry (searchWeb is also held to the plan's search credits)
+
+
+def _many(one, many, cap: int = BATCH) -> list:
+    """A tool's batch argument: a list under the plural name, or a single value under the old name."""
+    rows = many if isinstance(many, list) else ([many] if many not in (None, "", []) else [])
+    if not rows and one not in (None, "", []):
+        rows = one if isinstance(one, list) else [one]
+    out: list = []
+    for r in rows:
+        key = str(r).strip().lower() if not isinstance(r, dict) else str(sorted(r.items()))
+        if key and key not in (str(x).strip().lower() if not isinstance(x, dict) else str(sorted(x.items()))
+                               for x in out):
+            out.append(r)
+    return out[:cap]
+
+
 class Toolbox:
     def __init__(self, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str,
                  kit: explore.Kit | None = None):
@@ -127,42 +144,80 @@ class Toolbox:
 
     # ---- tools that go back out for more context ----
 
-    async def findNearby(self, interest: str = "", radius_km: float = 8, **_) -> str:
-        interest = str(interest or "").lower().strip()
-        if not interest:
-            return "Name the interest to search for, for example {\"interest\": \"spiritual\"}."
-        new = self._add(await explore.find_nearby(self.kit, interest, radius_km, self.prefs.vegetarian, self._known()))
-        if not new:
-            return f"No new {interest} places on the map within {radius_km} km. Try searchWeb for named places."
-        return f"{len(new)} new {interest} places added:\n" + self._rows(new)
+    async def findNearby(self, interest: str = "", radius_km: float = 8, interests=None, **_) -> str:
+        """One map search per interest, all at once: {"interests": ["temple", "lake"]}."""
+        wanted = [str(i).lower().strip() for i in _many(interest, interests) if str(i).strip()]
+        if not wanted:
+            return "Name the interests to search for, for example {\"interests\": [\"spiritual\", \"lake\"]}."
+        known = self._known()
+        found = await asyncio.gather(*(explore.find_nearby(self.kit, i, radius_km, self.prefs.vegetarian, known)
+                                       for i in wanted), return_exceptions=True)
+        parts = []
+        for name, got in zip(wanted, found):
+            if isinstance(got, BaseException):
+                parts.append(f"{name}: the map search failed. Try searchWeb for named places.")
+                continue
+            new = self._add(got)
+            parts.append(f"{len(new)} new {name} places added:\n" + self._rows(new) if new else
+                         f"No new {name} places on the map within {radius_km} km. Try searchWeb for named places.")
+        return "\n".join(parts)
 
-    async def searchWeb(self, query: str = "", **_) -> str:
-        out = await explore.search_web(self.kit, query)
-        if "error" in out:
-            return out["error"]
-        if any(fx.has_foreign(p["excerpt"]) for p in out["pages"]):
+    async def searchWeb(self, query: str = "", queries=None, **_) -> str:
+        """Several web searches in one call, run side by side: {"queries": ["...", "..."]}. Each query still
+        uses one of the plan's search credits; queries past the credits left are skipped, not run."""
+        asked = [str(q) for q in _many(query, queries) if str(q).strip()]
+        if not asked:
+            return "Give queries, written the way a person would search, for example {\"queries\": [\"...\"]}."
+        room = max(0, self.kit.searches_left)
+        run_now, skipped = asked[:max(1, room)], asked[max(1, room):]
+        outs = await asyncio.gather(*(explore.search_web(self.kit, q) for q in run_now), return_exceptions=True)
+        good = [o for o in outs if isinstance(o, dict) and "error" not in o]
+        if any(fx.has_foreign(p["excerpt"]) for o in good for p in o["pages"]):
             await fx.ensure(self.kit.http)   # today's rates, so foreign prices read in rupees too
         cur = self.prefs.currency or "INR"
-        pages = "\n".join(f"- {p['title']}: {fx.annotate(p['excerpt'], cur)}" for p in out["pages"]) or "- no pages"
-        names = ", ".join(out["names"]) or "none found"
-        return (f"Searched \"{out['query']}\".\n{pages}\nPlace names in those pages: {names}\n"
-                "Use addPlaces with the names that fit to put them on the map.")
+        parts, names = [], []
+        for q, out in zip(run_now, outs):
+            if isinstance(out, BaseException):
+                parts.append(f"Search \"{q}\" failed ({out.__class__.__name__}).")
+                continue
+            if "error" in out:
+                parts.append(out["error"])
+                continue
+            pages = "\n".join(f"- {p['title']}: {fx.annotate(p['excerpt'], cur)}" for p in out["pages"]) or "- no pages"
+            parts.append(f"Searched \"{out['query']}\".\n{pages}")
+            names += [n for n in out["names"] if n.lower() not in (x.lower() for x in names)]
+        if skipped:
+            parts.append(f"Not run, no search credits left: {'; '.join(skipped)}.")
+        self.kit.found_names = names[:12]
+        if good:
+            parts.append(f"Place names in those pages: {', '.join(names) or 'none found'}\n"
+                         "Use addPlaces with the names that fit to put them on the map.")
+        return "\n".join(parts)
 
-    async def convertCurrency(self, amount=None, **args) -> str:
-        """A price from a page in the plan's currency, at today's rate."""
-        frm = str(args.get("from") or args.get("frm") or args.get("currency") or "").strip()
-        to = str(args.get("to") or self.prefs.currency or "INR").strip()
-        try:
-            value = float(str(amount).replace(",", ""))
-        except (TypeError, ValueError):
-            return 'Give a number and its currency, for example {"amount": 27, "from": "USD"}.'
+    async def convertCurrency(self, amount=None, items=None, **args) -> str:
+        """Prices from pages in the plan's currency, at today's rate, all in one call:
+        {"items": [{"amount": 27, "from": "USD"}, {"amount": 90, "from": "MYR"}]}. One rate fetch serves them all."""
         from app.contracts.tool_io import _currency
-        frm, to = _currency(frm), _currency(to)
+        to = _currency(str(args.get("to") or self.prefs.currency or "INR").strip())
+        single = {"amount": amount, "from": args.get("from") or args.get("frm") or args.get("currency")}
+        rows = [r for r in (items if isinstance(items, list) else []) if isinstance(r, dict)][:12]
+        if not rows and amount is not None:
+            rows = [single]
+        if not rows:
+            return 'Give prices, for example {"items": [{"amount": 27, "from": "USD"}]}.'
         await fx.ensure(self.kit.http if self.kit else None)
-        out = fx.convert(value, frm, to)
-        if out is None:
-            return f"No rate for {frm or 'that currency'}. Leave the price out rather than guess it."
-        return f"{value:g} {frm} = {out.amount:,.0f} {to} ({out.note or 'same currency'})."
+        lines = []
+        for r in rows:
+            frm = _currency(str(r.get("from") or r.get("currency") or "").strip())
+            try:
+                value = float(str(r.get("amount")).replace(",", ""))
+            except (TypeError, ValueError):
+                lines.append(f"{r.get('amount')!r} is not a number; skipped.")
+                continue
+            out = fx.convert(value, frm, to)
+            lines.append(f"{value:g} {frm} = {out.amount:,.0f} {to} ({out.note or 'same currency'})." if out else
+                         f"No rate for {frm or 'that currency'}. Leave that price out rather than guess it.")
+        return "\n".join(lines)
 
     async def addPlaces(self, names=None, interest: str = "", **_) -> str:
         rows = names if isinstance(names, list) else ([names] if isinstance(names, str) and names else [])
@@ -175,25 +230,37 @@ class Toolbox:
             return "None of those names could be placed near the city. Plan with the places you have."
         return f"{len(new)} places added:\n" + self._rows(new)
 
-    async def getPlaceSummary(self, name: str = "", **_) -> str:
-        name = str(name or self.city).strip()[:80]
-        info = await explore.place_summary(name, self.kit.http)
-        if not info.get("summary"):
-            return f"No summary found for {name}."
-        known = ", ".join(info.get("known_for") or []) or "nothing specific"
-        return f"{info['title']}: {info['summary'][:500]}\nKnown for: {known}."
+    async def getPlaceSummary(self, name: str = "", names=None, **_) -> str:
+        """Wikipedia summaries for several places at once: {"names": ["Assi Ghat", "Sarnath"]}."""
+        wanted = [str(n).strip()[:80] for n in _many(name, names) if str(n).strip()] or [self.city]
+        infos = await asyncio.gather(*(explore.place_summary(n, self.kit.http) for n in wanted), return_exceptions=True)
+        size = 500 if len(wanted) == 1 else 260
+        parts = []
+        for n, info in zip(wanted, infos):
+            if isinstance(info, BaseException) or not info.get("summary"):
+                parts.append(f"No summary found for {n}.")
+                continue
+            known = ", ".join(info.get("known_for") or []) or "nothing specific"
+            parts.append(f"{info['title']}: {info['summary'][:size]}\nKnown for: {known}.")
+        return "\n".join(parts)
 
     def _rows(self, items: list[Candidate]) -> str:
         return planning.candidate_table(items[:15], self.prefs.currency, self.wd) or "none"
 
-    def getActivityOptions(self, interest: str = "", indoor: bool | None = None, **_) -> str:
-        items = [c for c in self.candidates if c.kind in ("activity", "event")]
-        if interest:
-            hit = [c for c in items if planning.matches(c, str(interest).lower().strip())]
-            items = hit or items
+    def getActivityOptions(self, interest: str = "", indoor: bool | None = None, interests=None, **_) -> str:
+        """Things to do for one interest, or for several in one call: {"interests": ["music", "walks"]}."""
+        base = [c for c in self.candidates if c.kind in ("activity", "event")]
         if isinstance(indoor, bool):
-            items = [c for c in items if c.indoor == indoor] or items
-        return f"{len(items)} found:\n" + self._rows(items)
+            base = [c for c in base if c.indoor == indoor] or base
+        wanted = [str(i).lower().strip() for i in _many(interest, interests) if str(i).strip()]
+        if len(wanted) <= 1:
+            items = [c for c in base if planning.matches(c, wanted[0])] if wanted else base
+            return f"{len(items or base)} found:\n" + self._rows(items or base)
+        parts = []
+        for i in wanted:
+            hit = [c for c in base if planning.matches(c, i)]
+            parts.append(f"{i}: {len(hit)} found" + (":\n" + self._rows(hit) if hit else ". Try findNearby."))
+        return "\n".join(parts)
 
     def getFoodOptions(self, max_price: float | None = None, **_) -> str:
         items = [c for c in self.candidates if c.kind == "food"]
@@ -207,11 +274,22 @@ class Toolbox:
             items = [c for c in items if c.cost_pp <= cap] or sorted(items, key=lambda c: c.cost_pp)[:5]
         return f"{len(items)} found:\n" + self._rows(items)
 
+    @staticmethod
+    def _drafts(options) -> list:
+        rows = options if isinstance(options, list) else []
+        return [o.get("stops") if isinstance(o, dict) else o for o in rows[:3]
+                if isinstance(o, (dict, list)) and (o.get("stops") if isinstance(o, dict) else o)]
+
     def _picks(self, stops) -> tuple[list, list[str]]:
         rows = stops if isinstance(stops, list) else []
         return planning.picks_from_model({"stops": rows}, self.by_id)
 
-    def estimateCost(self, stops=None, **_) -> str:
+    def estimateCost(self, stops=None, options=None, **_) -> str:
+        """One draft, or several to compare in one call: {"options": [{"stops": [...]}, {"stops": [...]}]}."""
+        drafts = self._drafts(options)
+        if drafts:
+            return "\n".join(f"Option {n}: " + self.estimateCost(stops=d).replace("\n", " ")
+                             for n, d in enumerate(drafts, 1))
         picks, unknown = self._picks(stops)
         if not picks:
             return "Give stops as [{\"id\": ..., \"minutes\": ...}] using ids from the context."
@@ -227,7 +305,12 @@ class Toolbox:
             lines.append(f"Unknown ids left out: {', '.join(unknown)}.")
         return "\n".join(lines)
 
-    def validatePlan(self, stops=None, **_) -> str:
+    def validatePlan(self, stops=None, options=None, **_) -> str:
+        """One draft, or several checked in one call: {"options": [{"stops": [...]}, {"stops": [...]}]}."""
+        drafts = self._drafts(options)
+        if drafts:
+            return "\n".join(f"Option {n}: " + self.validatePlan(stops=d).replace("\n", " ")
+                             for n, d in enumerate(drafts, 1))
         picks, unknown = self._picks(stops)
         if not picks:
             return "Give stops as [{\"id\": ..., \"minutes\": ...}] using ids from the context."

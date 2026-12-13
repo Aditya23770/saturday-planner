@@ -734,6 +734,10 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     interests = [i for i in interests if i][:8]
     said = set(rules.interests) | set(canonical_interests([i.lower() for i in req.interests])) | set(b.interests)
     inferred = [i for i in interests if i not in said]
+    if said & set(interests) and not base:
+        # the user named their interests: the model may not add its own ("shopping" for "food and city walks")
+        # the model's guesses stay as suggestions on the plan (nudges), not as stops
+        interests = [i for i in interests if i in said]
     musts = list(dict.fromkeys(rules.must_include + strs(m.get("must_include"), 4, 60)
                                + (b.must_include if base else [])))[:4]
     sun_event = rules.sun_event or (m.get("sun_event") if m.get("sun_event") in ("sunrise", "sunset") else "") \

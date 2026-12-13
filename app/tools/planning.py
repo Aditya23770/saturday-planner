@@ -357,6 +357,25 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
             if (c := next((x for x in pool if x.id == s.candidate_id), None)) and open_ok(c, wd, to_min(s.start), to_min(s.end)) is False}
     if shut and len(exclude) < 12:   # plan again around places that would be closed when we arrive
         return rule_plan(prefs, candidates, weather, city, exclude | shut)
+    # the backup plan keeps the same hard rules the checker holds the model to: no crowded place when the user
+    # avoids crowds, no outdoor stop during rainy hours, nothing outdoors when they asked for indoor only
+    rainy = weather.get("rainy_hours", []) or []
+    by_id = {c.id: c for c in pool}
+    hard = set()
+    for s in plan.stops:
+        c = by_id.get(s.candidate_id)
+        if c is None:
+            continue
+        sh, eh = to_min(s.start) // 60, (to_min(s.end) - 1) // 60
+        if (prefs.avoid_crowds and c.crowded) or (prefs.indoor_only and not c.indoor) \
+                or (not c.indoor and any(sh <= h <= eh for h in rainy)):
+            hard.add(c.id)
+    if hard and len(exclude) < 12:
+        used_ids = {s.candidate_id for s in plan.stops}
+        spare = [c for c in pool if c.id not in used_ids and not (prefs.avoid_crowds and c.crowded)
+                 and (c.indoor or not rainy)]
+        if len(spare) >= len(hard):
+            return rule_plan(prefs, candidates, weather, city, exclude | hard)
     plan.composed_by = "rules"
     day = prefs.day_label.split(", ")[-1].split(" ")[0] if prefs.day_label else "day"
     plan.title = f"{'A calm' if prefs.energy == 'low' else 'An easy'} {day} in {city}"
