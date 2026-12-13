@@ -193,7 +193,8 @@ async def plan(req: PlanRequest, request: Request):
     async def stream():
         http = httpx.AsyncClient(follow_redirects=True)
         llm = LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_api_key,
-                        settings.llm_timeout, models=settings.layer_models, retries=settings.layer_retries) if settings.llm_ready else None
+                        settings.llm_timeout, models=settings.layer_models, retries=settings.layer_retries,
+                        efforts=settings.layer_efforts, reasoning_tokens=settings.layer_reasoning_tokens) if settings.llm_ready else None
         try:
             async for event in agent.run(req, settings, http, llm, _examples()):
                 try:

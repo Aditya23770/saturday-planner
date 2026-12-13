@@ -8,6 +8,14 @@
   let config = { examples: [], loader: ["Planning"], occasions: [], quick_edits: [] };
   let controller = null, busy = false;
   let history = [];          // [{role, text}], newest last
+  // one id per conversation: the server keeps this conversation's memory under it, and nobody else's
+  const SESSION_KEY = "saunter.session";
+  const makeSession = () => {
+    const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9_-]/g, "");
+    try { sessionStorage.setItem(SESSION_KEY, id); } catch {}
+    return id;
+  };
+  let sessionId = (() => { try { return sessionStorage.getItem(SESSION_KEY) || makeSession(); } catch { return makeSession(); } })();
   let previous = null;       // what the server needs to change the plan on screen
   let coords = null;         // {lat, lon} only after the user allows it
   let occasion = "";
@@ -95,7 +103,7 @@
 
   $("newChat").addEventListener("click", () => {
     if (controller) controller.abort();
-    history = []; previous = null; firstAsk = ""; renderSaved(); thread.replaceChildren($("hello") || hello); app.dataset.state = "empty"; $("newChat").hidden = true;
+    history = []; previous = null; firstAsk = ""; sessionId = makeSession(); renderSaved(); thread.replaceChildren($("hello") || hello); app.dataset.state = "empty"; $("newChat").hidden = true;
     text.placeholder = "Bangalore, Saturday, 4 hours, ₹2000. Tired but want something fun."; text.focus();
   });
   const hello = $("hello");
@@ -507,7 +515,7 @@
   async function send(fields, shown) {
     if (busy && controller) controller.abort();
     controller = new AbortController(); busy = true; note("");
-    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-6), avoid: loadAvoid() };
+    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-6), avoid: loadAvoid(), session_id: sessionId };
     history.push({ role: "user", text: (fields.text || shown || "").slice(0, 400) });
     const t = newTurn(shown || fields.text);
     t.ask = body.text;

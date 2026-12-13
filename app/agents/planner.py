@@ -16,6 +16,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 from pydantic import ValidationError
 
@@ -30,6 +31,7 @@ from app.contracts import (
     schema_text,
 )
 from app.core.llm import BadJSON, LLMClient, LLMError, extract_json
+from app.core.store import trip_text
 from app.tools import explore, fx, planning
 from app.tools.preferences import fmt_money
 
@@ -46,6 +48,7 @@ TOOLS = {
     "addPlaces": "Putting found places on the map",
     "getPlaceSummary": "Reading what the place is about",
     "convertCurrency": "Converting a price to your currency",
+    "recallSession": "Reading what we talked about",
 }
 EXPLORE = {"findNearby", "searchWeb", "addPlaces", "getPlaceSummary"}
 _TOOL = re.compile(r"<tool\s+name\s*=\s*[\"']?([A-Za-z_]+)[\"']?\s*>(.*?)(?:</tool>|$)", re.S)
@@ -123,8 +126,9 @@ def _many(one, many, cap: int = BATCH) -> list:
 
 class Toolbox:
     def __init__(self, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str,
-                 kit: explore.Kit | None = None):
+                 kit: explore.Kit | None = None, store=None):
         self.prefs, self.weather, self.city = prefs, weather, city
+        self.store = store if store is not None and store.on else None   # this conversation's own memory
         self.candidates = candidates          # the orchestrator's own list: places added here reach the plan
         self.by_id = {c.id: c for c in candidates}
         self.wd = planning.weekday(prefs)
@@ -322,12 +326,35 @@ class Toolbox:
             return "OK: within budget, time and every constraint."
         return "\n".join(f"- {i.severity}: {i.message}" for i in issues)
 
+    async def recallSession(self, key: str = "", keys=None, **_) -> str:
+        """This conversation's own memory: {"keys": ["trip", "turns"]}. With no keys, lists what is saved."""
+        wanted = [str(k).strip() for k in _many(key, keys) if str(k).strip()]
+        if not wanted:
+            names = sorted({n.split(":")[0] for n in await self.store.names()})
+            return ("Saved for this conversation: " + ", ".join(names) + ". Ask for trip or turns."
+                    if names else "Nothing saved for this conversation yet.")
+        parts = []
+        for k in wanted:
+            if k == "turns":
+                rows = await self.store.turns()
+                parts.append("Recent turns:\n" + "\n".join(f"- {t['role']}: {t['text'][:240]}" for t in rows)
+                             if rows else "No earlier turns.")
+            elif k == "trip":
+                parts.append(trip_text(await self.store.get_json("trip")) or "No trip saved yet.")
+            else:
+                value = await self.store.get_json(k)
+                parts.append(f"{k}: " + (json.dumps(value, ensure_ascii=False, default=str)[:1500]
+                                         if value is not None else "nothing saved"))
+        return "\n".join(parts)[:3000]
+
+    def _offered(self) -> list[str]:
+        return [t for t in TOOLS if (t not in EXPLORE or self.kit is not None)
+                and (t != "recallSession" or self.store is not None)]
+
     async def call(self, name: str, args: dict, seconds: float = 10.0) -> str:
-        fn = getattr(self, name, None) if name in TOOLS else None
-        if name in EXPLORE and self.kit is None:
-            fn = None
+        fn = getattr(self, name, None) if name in self._offered() else None
         if fn is None:
-            names = [t for t in TOOLS if t not in EXPLORE or self.kit is not None]
+            names = self._offered()
             return f"There is no tool called {name}. Tools: {', '.join(names)}."
         try:
             result = fn(**{k: v for k, v in (args or {}).items() if isinstance(k, str)})
@@ -338,6 +365,44 @@ class Toolbox:
             return f"{name} took too long. Plan with what you have."
         except Exception as exc:   # a tool must never crash the loop: tell the model and go on
             return f"{name} failed ({exc.__class__.__name__}). Try other arguments or send <final>."
+
+
+def _day_problems(data: dict, prefs: Preferences, by_id: dict, weather: dict, city: str, days: int) -> list[Issue]:
+    """What is wrong with days 2 to N of a stay: a day missing, too few places, a place used twice, or a day that
+    breaks a limit on its own date. Day 1 is checked by the main check."""
+    opts = planning.options_of(data)
+    out: list[Issue] = []
+    if len(opts) < days:
+        out.append(Issue(code="missing_days", severity="error",
+                         message=f"You sent {len(opts)} of the {days} days. Send all {days}. If the places run thin, "
+                                 "make a lighter day with rest time, or search wider for more places."))
+    used: set[str] = set()
+    start = date.fromisoformat(prefs.date) if prefs.date else None
+    for k, opt in enumerate(opts[:days], start=1):
+        picks, unknown = planning.picks_from_model(opt, by_id)
+        repeats = [p[0].name for p in picks if p[0].id in used]
+        used |= {p[0].id for p in picks}
+        if k == 1:
+            continue
+        if unknown:
+            out.append(Issue(code="unknown_place", severity="error",
+                             message=f"Day {k} uses places not in the list: {', '.join(unknown[:3])}."))
+        if repeats:
+            out.append(Issue(code="duplicate", severity="error",
+                             message=f"Day {k} repeats places from an earlier day: {', '.join(repeats[:3])}."))
+        fresh = [p for p in picks if p[0].name not in repeats]
+        if len(fresh) < 2:
+            out.append(Issue(code="too_few", severity="error", message=f"Day {k} has fewer than 2 new places."))
+            continue
+        dp = prefs.model_copy(deep=True)
+        if start:
+            d = start + timedelta(days=k - 1)
+            dp.date, dp.day_label = d.isoformat(), d.strftime("%A %-d %b")
+        draft = planning.schedule(planning._fit_time(fresh, dp, city), dp, city)
+        out += [Issue(code=i.code, severity="error", message=f"Day {k}: {i.message}")
+                for i in planning.validate(draft, dp, by_id, weather)
+                if i.severity == "error" and i.code not in ("missing_interest", "rain_clash")]
+    return out
 
 
 # ---------- the loop ----------
@@ -354,17 +419,21 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
               persona: str = "", change: str = "", on_screen: list[str] | None = None, options: int = 1,
               max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
               label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = "", days: int = 1,
-              follow_up: str = ""):
-    box = Toolbox(prefs, candidates, weather, city, kit)
+              follow_up: str = "", store=None):
+    box = Toolbox(prefs, candidates, weather, city, kit, store)
     n = 1 if change else max(1, min(options, 7 if days > 1 else 3))
     context = planning.compose_input(prefs, candidates, weather, change, on_screen)
     if report:
         context = report + "\n\n" + context
     if kit is None:
         context += "\nOnly getActivityOptions, getFoodOptions, estimateCost and validatePlan are available now."
+    if box.store is not None:
+        context += ("\nrecallSession is available: this conversation's saved trip and recent turns, if you need"
+                    " more than the context shows.")
     if days > 1 and not change:
         context += (f"\nThis is a {days}-day stay. Send one option per day, in order (option 1 is day 1), up to {days}."
-                    " No place on two days. The budget and time above are for each day."
+                    " No place on two days. The budget and time above are for each day. You own every day: if the places run"
+                    " thin, make a lighter day with rest or free time rather than leaving a day out."
                     + (" If the places worth seeing fit well in fewer days, send fewer and say so in day 1's tradeoffs."
                        if days >= 5 else f" Send all {days} days; search wider for more places if you need them."))
     if follow_up:
@@ -484,7 +553,13 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
             issues.append(Issue(code="no_stops", severity="error", message="The plan has no stops from the list."))
         plan.issues = issues
         errors = [i for i in issues if i.severity == "error"]
-        if not errors:
+        # a stay of several days: the planner owns every day, so its later days are held to the checks too
+        day_errors = _day_problems(data, prefs, box.by_id, weather, city, days) if days > 1 and not change else []
+        if not errors and day_errors and check_fixes >= retries:
+            day_errors = []   # day 1 is good; the days that still fail are rebuilt from the places left
+        if not errors and day_errors:
+            errors = day_errors
+        elif not errors:
             yield _step(cid, clabel, "done", "Within budget, time and your constraints" + (
                 f" ({len(issues)} note{'s' if len(issues) != 1 else ''})" if issues else ""), _ms(t1), "validatePlan")
             yield ("final", Result(data=data, plan=plan, picks_count=len(picks), options=n_opts))
@@ -502,5 +577,6 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         yield _step(f"revise{fixes}", "Fixing the plan", "running",
                     f"Asking the planner to fix {len(errors)} problem{'s' if len(errors) != 1 else ''}", tool="planner")
         feedback = "\n".join(f"- {e.message}" for e in errors)
-        messages.append({"role": "user", "content": f"<observation tool=\"validatePlan\">Option 1 broke these checks:\n"
+        which = "These days broke the checks" if errors is day_errors else "Option 1 broke these checks"
+        messages.append({"role": "user", "content": f"<observation tool=\"validatePlan\">{which}:\n"
                          f"{feedback}\nFix exactly these and send <final> again with every option.</observation>"})

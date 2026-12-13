@@ -33,6 +33,8 @@ NOMINATIM_TERMS = {"walks": "[leisure=park]", "art": "[tourism=museum]", "books"
                    "kids": "[leisure=playground]", "spiritual": "[amenity=place_of_worship]",
                    "beach": "[natural=beach]", "views": "[tourism=viewpoint]", "nightlife": "[amenity=bar]",
                    "wellness": "[leisure=spa]", "adventure": "[sport=climbing]"}
+# what a stay of several days also looks for, so the days have more than parks and cafes to draw on
+WIDE_INTERESTS = ("beach", "history", "spiritual", "art")
 CURATED_PATH = Path(__file__).resolve().parent.parent / "data" / "curated.json"
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
 CACHE_SECONDS = 6 * 3600
@@ -190,9 +192,14 @@ def _score(c: Candidate, centre: tuple[float, float], tag_count: int) -> float:
 
 
 async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: bool, currency: str,
-                     http: httpx.AsyncClient, radius: int = 3500, timeout: float = 9) -> list[Candidate]:
+                     http: httpx.AsyncClient, radius: int = 3500, timeout: float = 9, days: int = 1) -> list[Candidate]:
+    """Places near a point. A stay of several days gets a wider mix (beach, history, temples, museums) and a
+    longer list, so a later day isn't left with nothing new to see."""
+    days = max(1, min(7, int(days or 1)))
+    if days > 1:
+        interests = list(dict.fromkeys(list(interests) + list(WIDE_INTERESTS)))
     query, _ = _query(lat, lon, radius, interests, vegetarian)
-    key = f"{lat:.3f},{lon:.3f}|{query}"
+    key = f"{lat:.3f},{lon:.3f}|{days > 1}|{query}"
     cached = _CACHE.get(key)
     if cached and time.time() - cached[0] < CACHE_SECONDS:
         elements = cached[1]
@@ -201,7 +208,7 @@ async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: b
             elements = await _fetch_overpass(query, http, min(timeout, OVERPASS_TIMEOUT))
         except Exception:
             # Overpass is often at capacity: fall back to Nominatim's search, a few polite calls
-            elements = await _fetch_nominatim(lat, lon, radius, interests, vegetarian, http)
+            elements = await _fetch_nominatim(lat, lon, radius, interests, vegetarian, http, wide=days > 1)
         _CACHE[key] = (time.time(), elements)
     centre = (lat, lon)
     best: dict[str, tuple[float, Candidate]] = {}
@@ -217,12 +224,12 @@ async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: b
     # keep a balanced, short list: the model reads all of it, so fewer rows means faster, cheaper calls
     out, per_cat = [], {}
     for _, c in ranked:
-        cap = 8 if c.kind == "food" else 5
+        cap = (8 if c.kind == "food" else 5) * (1 if days == 1 else 2)
         if per_cat.get(c.category, 0) >= cap:
             continue
         per_cat[c.category] = per_cat.get(c.category, 0) + 1
         out.append(c)
-    return out[:36]
+    return out[:36 if days == 1 else min(72, 36 + 12 * (days - 1))]
 
 
 async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 9) -> list[dict]:
@@ -261,12 +268,12 @@ async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 
 
 
 async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[str], vegetarian: bool,
-                           http: httpx.AsyncClient) -> list[dict]:
+                           http: httpx.AsyncClient, wide: bool = False) -> list[dict]:
     """Search a box around the point for each kind of place, one call a second as Nominatim asks.
     Rows come back shaped like Overpass elements, so the rest of the tool reads them the same way."""
     # what they asked for first, then food; the vegetarian check happens later on the tags
-    terms = [NOMINATIM_TERMS[i] for i in interests if i in NOMINATIM_TERMS][:2] or ["[leisure=park]", "[tourism=museum]"]
-    terms = list(dict.fromkeys(terms + ["[amenity=restaurant]", "[amenity=cafe]"]))[:4]
+    terms = [NOMINATIM_TERMS[i] for i in interests if i in NOMINATIM_TERMS][:5 if wide else 2] or ["[leisure=park]", "[tourism=museum]"]
+    terms = list(dict.fromkeys(terms + ["[amenity=restaurant]", "[amenity=cafe]"]))[:7 if wide else 4]
     d_lat, d_lon = radius / 111_000, radius / (111_000 * max(0.2, abs(math.cos(math.radians(lat)))))
     box = f"{lon - d_lon},{lat + d_lat},{lon + d_lon},{lat - d_lat}"
     out: list[dict] = []

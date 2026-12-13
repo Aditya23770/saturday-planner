@@ -156,7 +156,12 @@ def test_holidays_and_asking_for_the_days_again():
     assert pt.parse_day("over christmas", today) == date(2026, 12, 25)
     assert pt.parse_day("on new year's day", today) == date(2027, 1, 1)
     req = PlanRequest(text="plan a Pondicherry trip from Bangalore for 3 days for the New year eve, I have no budget")
-    prefs, _ = pt.merge(req, pt.rule_preferences(req), {"city": "Pondicherry", "origin": "Bangalore", "days": 3}, today)
+    prefs, asks = pt.merge(req, pt.rule_preferences(req), {"city": "Pondicherry", "origin": "Bangalore", "days": 3}, today)
+    # no interests for a 3-day stay: one question about what they enjoy, and no budget question ("no budget")
+    assert [q.id for q in asks] == ["interests"] and "3 days" in asks[0].text
+    req = req.model_copy(update={"answers": {"interests": "Beaches"}})
+    prefs, asks = pt.merge(req, pt.rule_preferences(req), {"city": "Pondicherry", "origin": "Bangalore", "days": 3}, today)
+    assert not asks and "beach" in prefs.interests
     assert prefs.date == "2026-12-30" and prefs.days == 3
     assert any("New Year's Eve falls on day 2" in a for a in prefs.assumptions)
     assert pt.parse_day("night market 7 to 11 pm", today) is None

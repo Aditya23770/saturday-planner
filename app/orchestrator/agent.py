@@ -10,6 +10,7 @@ run at the same time. Every step is streamed to the browser as it happens, which
 """
 
 import asyncio
+import hashlib
 import logging
 import json
 import re
@@ -25,6 +26,8 @@ from app.agents import writer as writer_agent
 from app.contracts import Candidate, JourneyInfo, PickOut, Plan, PlanRequest, Preferences
 from app.core.config import Settings
 from app.core.llm import LLMClient, LLMError
+from app.core.store import Store, trip_record, trip_text
+from app.contracts.models import PreviousPlan, Turn
 from app.tools import events as events_tool
 from app.tools import fx, research
 from app.orchestrator import report as report_tool
@@ -41,6 +44,8 @@ from app.tools.preferences import (
     parse_city,
     understand,
 )
+
+logger = logging.getLogger(__name__)
 
 
 _log = logging.getLogger("saunter.trace")
@@ -124,6 +129,22 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     today, now = _today(req)
     persona = PERSONA.format(app=settings.app_name)
 
+    # This conversation's own memory (Redis, keyed by the browser's session id). The browser keeps the last few
+    # turns too; after a reload it has none, so the session's sliding window fills them back in.
+    store = Store(settings.redis_url, req.session_id)
+    saved_turns, trip = (await asyncio.gather(store.turns(), store.get_json("trip"))) if store.on else ([], None)
+    if not req.history and saved_turns:
+        # the browser forgot the conversation (a reload): the session brings back its last turns and, when a
+        # plan was on screen, that plan, so "make day 2 calmer" still changes this trip
+        req.history = [Turn(**t) for t in saved_turns[-6:]]
+        if req.previous is None and trip and (trip.get("previous") or {}).get("stop_ids"):
+            try:
+                req.previous = PreviousPlan(**trip["previous"])
+            except Exception:
+                pass
+    if store.on:
+        logger.info("session memory: %d turns, trip %s", len(saved_turns), "yes" if trip else "no")
+
     # Start the city lookup now if the city is already obvious, so it overlaps with reading the request.
     early_city = canonical_city(req.city or req.answers.get("city", "") or parse_city(req.text) or "") if (
         req.city or req.answers.get("city") or parse_city(req.text)) else ""
@@ -152,6 +173,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 "Happy to help. Tell me where you are and how much time you have, and I'll plan something.")
         yield {"type": "reply", "kind": kind, "text": text,
                "suggestions": (examples or [])[:2] if kind != "chat" or not req.history else []}
+        if kind != "refused":
+            await _remember(store, req.text, text)
         yield {"type": "done", "stats": _stats(started, llm)}
         return
 
@@ -175,6 +198,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         if geo_task:
             geo_task.cancel()
         yield {"type": "clarify", "questions": [q.model_dump() for q in questions]}
+        await _remember(store, req.text, "I asked: " + " ".join(q.text for q in questions))
         yield {"type": "done", "stats": _stats(started, llm)}
         return
 
@@ -197,6 +221,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         if state.get("planned"):
             if geo_task:
                 geo_task.cancel()
+            await _remember(store, req.text, f"I planned day-trip options from {city}.")
             yield {"type": "done", "stats": _stats(started, llm)}
             return
 
@@ -292,16 +317,45 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         return await weather.saturday_forecast(loc["lat"], loc["lon"], day, http)
 
     async def get_places():
-        return await places.osm_places(loc["lat"], loc["lon"], prefs.interests, prefs.vegetarian, prefs.currency,
-                                       http, places_radius(settings.places_radius_m, prefs.days if long_stay else 1),
-                                       settings.places_timeout_s)
+        # a follow-up in the same conversation reuses the places already found here (no map search again)
+        n = prefs.days if long_stay else 1
+        name = f"places:{loc['lat']:.3f},{loc['lon']:.3f}:{n}:" + _digest(
+            sorted(prefs.interests), prefs.vegetarian, prefs.currency)
+        hit = await store.get_json(name)
+        if hit:
+            try:
+                rows = [Candidate.model_validate(c) for c in hit]
+                logger.info("session places hit: %d", len(rows))
+                return rows
+            except Exception:
+                pass
+        found = await places.osm_places(loc["lat"], loc["lon"], prefs.interests, prefs.vegetarian, prefs.currency,
+                                        http, places_radius(settings.places_radius_m, n), settings.places_timeout_s,
+                                        days=n)
+        if found:
+            await store.set_json(name, [c.model_dump() for c in found])
+        return found
 
     async def get_events():
+        # the event leads cost web-search credits, so a follow-up in the same conversation reuses them
         when = f"{span[0].isoformat()}..{span[-1].isoformat()}" if span else prefs.date
-        return await events_tool.search_events(city, prefs.interests, when, prefs.currency,
-                                               prefs.search_queries, settings.firecrawl_api_key,
-                                               settings.search_api_key, http, settings.events_timeout_s,
-                                               pages=prefs.web_pages)
+        name = "events:" + _digest(city, sorted(prefs.interests), when, prefs.currency)
+        hit = await store.get_json(name)
+        if hit and hit.get("rows"):
+            try:
+                rows = [Candidate.model_validate(c) for c in hit["rows"]]
+                logger.info("session events hit: %d", len(rows))
+                return rows, str(hit.get("provider", "web")) + " (cached)"
+            except Exception:
+                pass
+        rows, provider = await events_tool.search_events(city, prefs.interests, when, prefs.currency,
+                                                         prefs.search_queries, settings.firecrawl_api_key,
+                                                         settings.search_api_key, http, settings.events_timeout_s,
+                                                         pages=prefs.web_pages)
+        if rows and provider != "skipped":
+            await store.set_json(name, {"rows": [c.model_dump() for c in rows],
+                                        "provider": provider.replace(" (cached)", "")})
+        return rows, provider
 
     async def get_persona():
         return await explore.place_summary(city, http, timeout=min(6.0, settings.places_timeout_s))
@@ -341,6 +395,17 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     async def get_research():
         # today's exchange rates load beside the search (free, cached 12 hours), so foreign page prices convert
         asyncio.create_task(fx.ensure(http))
+        name = "research:" + _digest(trip_search[:2])
+        hit = await store.get_json(name)
+        if hit:
+            logger.info("session research hit: %d pages", len(hit))
+            return hit
+        pages = await _research_pages()
+        if pages:
+            await store.set_json(name, pages)
+        return pages
+
+    async def _research_pages():
         # each search keeps what it found by the deadline: a slow fare search no longer loses the stay pages
         jobs = [asyncio.create_task(research.scrape_search(q, settings.firecrawl_api_key, http,
                                                            timeout=research.SEARCH_SECONDS - 1.5))
@@ -596,6 +661,10 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         report = f"Standalone request: {prefs.request}\n" + report
     if research_text:
         report += "\n\n" + research_text
+    remembered = trip_text(trip) if trip and trip.get("city") == city and (
+        follow_up or is_edit or route.intent == "edit") else ""
+    if remembered:
+        report += "\n\n" + remembered
     missing = report_tool.gaps(prefs, candidates)
     if missing:
         yield step("coverage", "Checking nothing is missing", "done",
@@ -617,6 +686,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                             max_tokens=(min(6000, settings.compose_max_tokens + 450 * (prefs.days - 1))
                                                         if long_stay else settings.compose_max_tokens),
                                             kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up,
+                                            store=store,
                                             label="Changing the plan" if is_edit else "Planning with tools"):
             if isinstance(item, tuple):
                 result = item[1]
@@ -723,26 +793,68 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     yield {"type": "plan", "plan": plan.model_dump(), "options": [o.model_dump() for o in options],
            "nudges": follow_ups,
            "assumptions": prefs.assumptions,
-           "prefs": prefs.model_dump(exclude={"search_queries", "web_pages", "assumptions"}) | {"assumptions": prefs.assumptions},
+           # the trip's whole budget goes back, never the day's share: a follow-up reads these prefs as its start
+           "prefs": prefs.model_dump(exclude={"search_queries", "web_pages", "assumptions"})
+                    | {"assumptions": prefs.assumptions, "budget": total},
            "budget": total, "currency": prefs.currency, "hours": prefs.hours, "days": 1 + len(plan.extra_days) if long_stay else 1,
            "budget_text": fmt_money(total, prefs.currency) + (f" across {prefs.days} days" if long_stay else "")
                           + (" with travel" if journey else ""),
            "edited": is_edit,
            "note": route.left_out if route.scope == "partial" else ""}
+    # remember the trip and this turn while the writer works; awaited before the stream ends
+    sent_prefs = prefs.model_dump(exclude={"search_queries", "web_pages", "assumptions"}) | {"budget": total}
+    saving = asyncio.create_task(_remember_plan(store, req.text, plan, prefs, total, sent_prefs))
 
     # 5. the writer agent (generateFinalPlan): explains the checked plan, streamed onto the page
     left = started + settings.total_seconds - time.perf_counter()
     if llm is not None and plan.composed_by == "model" and plan.stops and settings.writer_seconds > 0 \
             and left > settings.writer_seconds / 2:
         async for item in writer_agent.run(llm, prefs, plan, wx, req.text, deadline=time.perf_counter() + min(
-                left, settings.writer_seconds), max_tokens=settings.writer_max_tokens, notes=research_text,
+                left, settings.writer_seconds), max_tokens=settings.writer_max_tokens,
+                notes="\n\n".join(x for x in (research_text, remembered, _recent(req.history)) if x),
                 max_tools=settings.writer_max_tools):
             if isinstance(item, tuple):
                 if item[1] is not None:
                     yield {"type": "story", **item[1].model_dump()}
                 break
             yield item
+    try:
+        await asyncio.wait_for(saving, timeout=3)
+    except Exception:
+        pass
     yield {"type": "done", "stats": _stats(started, llm)}
+
+
+def _digest(*parts) -> str:
+    """A short, safe key part for a cache name (raw text never goes into a Redis key)."""
+    return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _recent(history: list) -> str:
+    """The last few turns of this conversation, so the writer answers like a conversation, not a reset."""
+    rows = [f"{'They' if t.role == 'user' else 'You'}: {t.text[:200]}" for t in history[-4:]]
+    return ("Earlier in this conversation:\n" + "\n".join(rows)) if rows else ""
+
+
+async def _remember(store: Store, ask: str, answer: str) -> None:
+    if not store.on:
+        return
+    if ask:
+        await store.add_turn("user", ask)
+    if answer:
+        await store.add_turn("assistant", answer)
+
+
+async def _remember_plan(store: Store, ask: str, plan: Plan, prefs: Preferences, total: float | None,
+                         sent_prefs: dict | None = None) -> None:
+    """Save the whole trip on screen and add this turn to the sliding window."""
+    if not store.on:
+        return
+    record = trip_record(plan.model_dump(), prefs.model_dump(), ask, total, sent_prefs)
+    await store.set_json("trip", record)
+    summary = f"I planned {plan.label or plan.title or 'the day'}:\n" + "\n".join(
+        f"Day {n}: " + ", ".join(d["stops"]) for n, d in enumerate(record["days"], 1))
+    await _remember(store, ask, summary)
 
 
 def _more_options(plan: Plan, data: dict | None, prefs: Preferences, candidates: list[Candidate],
@@ -987,11 +1099,16 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
             picks, unknown = planning.picks_from_model(opt, by_id)
             picks = [p for p in picks if p[0].id not in used]
             if unknown or len(picks) < 2:
+                logger.info("day %d: planner's day left out (%s)", i,
+                            f"unknown places {unknown[:3]}" if unknown else "fewer than 2 new places")
                 continue
             draft = planning.finish(planning.schedule(planning._fit_time(picks, dp, city), dp, city), opt)
             draft.composed_by = "model"
-            if not any(x.severity == "error" and x.code != "missing_interest"
-                       for x in planning.validate(draft, dp, by_id, wx)):
+            bad = [x for x in planning.validate(draft, dp, by_id, wx)
+                   if x.severity == "error" and x.code != "missing_interest"]
+            if bad:
+                logger.info("day %d: planner's day left out (%s)", i, "; ".join(x.message for x in bad[:3]))
+            else:
                 plan = draft
         if plan is not None:
             plan = planning.time_specials(plan, dp, city, sun.times(loc["lat"], loc["lon"], d, offset), by_id, wx)
@@ -1010,9 +1127,25 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
             food_ids = {c.id for c in candidates if c.kind == "food"}
             plan = planning.rule_plan(dp, candidates, wx, city, exclude=used - food_ids)
         # an interest the earlier days already covered may have nothing new left; that is fine on a later day
-        if len(plan.stops) < 2 or any(x.severity == "error" and x.code != "missing_interest"
-                                      for x in planning.validate(plan, dp, by_id, wx)):
-            break
+        lighter = False
+        if _day_broken(plan, dp, by_id, wx):
+            # never drop a day the person asked for: make it a lighter one, with fewer new places, a good meal
+            # (a meal may come back) and time to rest. A sight never comes back on a second day.
+            logger.info("day %d: no full day from the places left, so a lighter day", i)
+            rest = dp.model_copy(deep=True)
+            rest.hours = max(2.0, round(dp.hours / 2, 1))
+            again = used - {c.id for c in candidates if c.kind == "food"}
+            for wants in (rest.interests, []):
+                rest.interests = list(wants)
+                plan = _lighten(planning.rule_plan(rest, candidates, wx, city, exclude=again), rest, by_id, city)
+                if not _day_broken(plan, rest, by_id, wx, least=1):   # one new place or a good meal is enough
+                    break
+            rest.interests = dp.interests
+            if _day_broken(plan, rest, by_id, wx, least=1):
+                logger.info("day %d: still nothing that fits (%d stops; %s), so the day stays free", i, len(plan.stops),
+                            "; ".join(x.code for x in planning.validate(plan, rest, by_id, wx) if x.severity == "error"))
+                continue
+            dp, lighter = rest, True
         plan = planning.time_specials(plan, dp, city, sun.times(loc["lat"], loc["lon"], d, offset), by_id, wx)
         plan.issues = planning.validate(plan, dp, by_id, wx)
         used |= {s.candidate_id for s in plan.stops}
@@ -1020,8 +1153,32 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
         plan.day_label = dp.day_label
         plan.weather_note = wx["text"] if wx.get("known") else ""
         plan.summary = _day_summary(plan, dp)
+        if lighter:
+            plan.title = f"Day {i}: A lighter day"
+            plan.summary = ("A slower day to rest between the busier ones: " + plan.summary[:1].lower()
+                            + plan.summary[1:] + " The rest of the day is yours.") if plan.summary else (
+                "A slower day to rest between the busier ones, with the rest of the day yours.")
         out.append(plan)
     return out
+
+
+def _lighten(plan: Plan, dp: Preferences, by_id: dict[str, Candidate], city: str) -> Plan:
+    """A lighter day keeps two stops at most: a new place if one is left, and one good meal."""
+    if len(plan.stops) <= 2:
+        return plan
+    sights = [s for s in plan.stops if s.kind != "food"][:1]
+    meals = [s for s in plan.stops if s.kind == "food"][:2 - len(sights)]
+    keep = sorted(sights + meals, key=lambda s: s.start)
+    picks = [(by_id[s.candidate_id], planning.to_min(s.end) - planning.to_min(s.start), s.why)
+             for s in keep if s.candidate_id in by_id]
+    return planning.schedule(picks, dp, city) if picks else plan
+
+
+def _day_broken(plan: Plan, dp: Preferences, by_id: dict[str, Candidate], wx: dict, least: int = 2) -> bool:
+    # a lighter day (least=1) may be mostly a meal and rest, so being food-heavy is fine there
+    ok = ("missing_interest", "duplicate") + (("food_heavy",) if least < 2 else ())
+    return len(plan.stops) < least or any(x.severity == "error" and x.code not in ok
+                                      for x in planning.validate(plan, dp, by_id, wx))
 
 
 def _trip_overview(plan: Plan, prefs: Preferences, days: list[date], forecasts: dict) -> list[str]:

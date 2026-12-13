@@ -15,6 +15,7 @@ Tools:
 - addPlaces {"names": ["Kashi Vishwanath Temple"], "interest": "spiritual"} : puts places named in the search results on the map so the plan can use them. Leave names out to use the names from the last search.
 - getPlaceSummary {"names": ["Assi Ghat", "Sarnath"]} : what each city or place is about, from Wikipedia, fetched side by side. Free.
 - convertCurrency {"items": [{"amount": 27, "from": "USD"}, {"amount": 90, "from": "MYR"}]} : prices in other currencies, in the plan's currency at today's exchange rate. Free. searchWeb results and the web research already show converted figures, so use this only for a price that has none. Never convert in your head.
+- recallSession {"keys": ["trip", "turns"]} : this conversation's own memory, the trip already on screen and the last few turns. Free. Only offered when the conversation has memory; use it on a follow-up when the context doesn't show what was planned or said before.
 
 How to work:
 - Start with the Context report. It shows what the user asked for, what each context step returned and what is missing.

@@ -904,12 +904,15 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
                    mval("hours", (int, float)), rules.hours, b.hours)
 
     from app.contracts import canonical_interests
-    new_interests = canonical_interests([i.lower() for i in req.interests] + strs(m.get("interests"), 8, 30)) + rules.interests
+    picked = find_interests(str(answers.get("interests", "")).lower())   # the tap answer to "what do you enjoy?"
+    new_interests = (canonical_interests([i.lower() for i in req.interests] + strs(m.get("interests"), 8, 30))
+                     + rules.interests + picked)
     interests = list(dict.fromkeys(new_interests or b.interests))
     if base and new_interests and re.search(r"\b(add|also|more)\b", req.text.lower()):
         interests = list(dict.fromkeys(b.interests + new_interests))
     interests = [i for i in interests if i][:8]
-    said = set(rules.interests) | set(canonical_interests([i.lower() for i in req.interests])) | set(b.interests)
+    said = (set(rules.interests) | set(canonical_interests([i.lower() for i in req.interests])) | set(b.interests)
+            | set(picked))
     inferred = [i for i in interests if i not in said]
     if said & set(interests) and not base:
         # the user named their interests: the model may not add its own ("shopping" for "food and city walks")
@@ -1051,6 +1054,14 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if prefs.plan_type == "trip_away" and not leaving_known and "origin" not in asked:
         questions.append(Question(id="origin", text="Which city are you travelling from?",
                                   options=["Bangalore", "Mumbai", "Delhi", "Hyderabad", "Chennai"]))
+    # a stay of several days with nothing said about what they enjoy: one question, so every day can be full
+    # rather than a thin search of parks and cafes. "You decide" widens the search on its own.
+    if (prefs.days >= 2 and base is None and not prefs.interests and not prefs.moods
+            and not ({"interests", "mood"} & asked)):
+        questions.append(Question(id="interests", text=f"Happy to plan all {prefs.days} days in {prefs.city or 'your city'}."
+                                                       " What do you enjoy, so I can fill each day well?",
+                                  options=["Beaches", "Heritage walks", "Temples", "Food trail", "Nightlife",
+                                           "You decide"]))
     if not prefs.budget and unsure_of_budget(req.text):
         asked.add("budget")   # they already said they don't know, so don't ask again
     if not prefs.budget and "budget" not in asked:

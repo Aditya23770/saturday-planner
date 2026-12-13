@@ -26,6 +26,7 @@ class PlanRequest(BaseModel):
     previous: "PreviousPlan | None" = None       # the plan on screen, for follow-up edits
     avoid: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=30)  # "not for me" places
     moods: list[Annotated[str, Field(max_length=30)]] = Field(default_factory=list, max_length=4)  # mood chips tapped
+    session_id: str = Field("", max_length=64, pattern=r"^[A-Za-z0-9_-]*$")  # one conversation's id, for its own memory
 
     def has_input(self) -> bool:
         """Anything typed or tapped is enough to start: words, a mood, what it's for, a location or a detail."""

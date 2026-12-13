@@ -84,8 +84,14 @@ def extract_json(text: str) -> dict:
 class LLMClient:
     def __init__(self, base_url: str, model: str, api_key: str, timeout: float = 25.0,
                  transport: httpx.AsyncBaseTransport | None = None, models: dict[str, str] | None = None,
-                 retries: dict[str, int] | None = None) -> None:
+                 retries: dict[str, int] | None = None, efforts: dict[str, str] | None = None,
+                 reasoning_tokens: dict[str, int] | None = None) -> None:
         self.model = model
+        # reasoning effort per layer (low, medium, high); "low" where none is set
+        self.efforts = {k: v for k, v in (efforts or {}).items() if v in ("low", "medium", "high")}
+        # extra output room per layer for the model's thinking, added on top of the answer's own tokens when the
+        # effort is above low, so a longer think never eats into the itinerary itself
+        self.reasoning_tokens = {k: max(0, int(v)) for k, v in (reasoning_tokens or {}).items()}
         # one model per layer ("preferences", "planner", "writer"); a layer with none uses the default model
         self.models = {k: v for k, v in (models or {}).items() if v}
         # retries per layer, for a busy provider, a dropped connection or a broken contract (2 by default, 3 at most)
@@ -108,6 +114,14 @@ class LLMClient:
     def model_for(self, label: str) -> str:
         """The model for a call, by its label."""
         return self.models.get(self.layer_of(label)) or self.model
+
+    def effort_for(self, label: str) -> str:
+        """The reasoning effort for a call's layer (PREFERENCES_, PLANNER_, WRITER_REASONING_EFFORT)."""
+        return self.efforts.get(self.layer_of(label), "low")
+
+    def tokens_for(self, label: str, max_tokens: int) -> int:
+        """The answer's tokens plus the layer's thinking room when it reasons above low effort."""
+        return max_tokens + (self.reasoning_tokens.get(self.layer_of(label), 0) if self.effort_for(label) != "low" else 0)
 
     def retries_for(self, label: str) -> int:
         """How many more tries a call's layer gets after a failure (PREFERENCES_RETRIES, PLANNER_RETRIES,
@@ -146,10 +160,10 @@ class LLMClient:
         body = {
             "model": self.model_for(label),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "max_tokens": max_tokens,
+            "max_tokens": self.tokens_for(label, max_tokens),
             "temperature": temperature,
             "response_format": {"type": "json_object"},
-            "reasoning_effort": "low",
+            "reasoning_effort": self.effort_for(label),
         }
         started = time.perf_counter()
         # Some models reject JSON mode or reasoning effort; the prompt still asks for JSON.
@@ -217,8 +231,8 @@ class LLMClient:
                         label: str = "") -> str:
         """A multi-turn call that returns plain text. Used by the planner agent, whose turns are tagged text
         (a tool call or a final answer) rather than one JSON object. Thinking tags are removed."""
-        body = {"model": self.model_for(label), "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
-                "reasoning_effort": "low"}
+        body = {"model": self.model_for(label), "messages": messages, "max_tokens": self.tokens_for(label, max_tokens),
+                "temperature": temperature, "reasoning_effort": self.effort_for(label)}
         started = time.perf_counter()
         response = await self._post(body, label, ("reasoning_effort",))
         ms = int((time.perf_counter() - started) * 1000)
@@ -253,8 +267,8 @@ class LLMClient:
                 await asyncio.sleep(0.4 * (attempt + 1))
 
     async def _stream_once(self, messages: list[dict], max_tokens: int, temperature: float, label: str):
-        body = {"model": self.model_for(label), "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
-                "reasoning_effort": "low", "stream": True, "stream_options": {"include_usage": True}}
+        body = {"model": self.model_for(label), "messages": messages, "max_tokens": self.tokens_for(label, max_tokens),
+                "temperature": temperature, "reasoning_effort": self.effort_for(label), "stream": True, "stream_options": {"include_usage": True}}
         started = time.perf_counter()
         usage: dict = {}
         in_think = False

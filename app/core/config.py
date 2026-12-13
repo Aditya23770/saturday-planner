@@ -61,6 +61,20 @@ class Settings:
     events_soft_deadline_s: float
     rate_limit_per_minute: int
     rate_limit_per_day: int
+    preferences_effort: str
+    planner_effort: str
+    writer_effort: str
+    planner_reasoning_tokens: int
+    writer_reasoning_tokens: int
+    redis_url: str
+
+    @property
+    def layer_efforts(self) -> dict[str, str]:
+        return {"preferences": self.preferences_effort, "planner": self.planner_effort, "writer": self.writer_effort}
+
+    @property
+    def layer_reasoning_tokens(self) -> dict[str, int]:
+        return {"planner": self.planner_reasoning_tokens, "writer": self.writer_reasoning_tokens}
 
     @property
     def layer_tool_caps(self) -> dict[str, int]:
@@ -124,4 +138,10 @@ def load_settings() -> Settings:
         events_soft_deadline_s=env_float("EVENTS_SOFT_DEADLINE_S", 11),
         rate_limit_per_minute=env_int("RATE_LIMIT_PER_MINUTE", 10),
         rate_limit_per_day=env_int("RATE_LIMIT_PER_DAY", 100),
+        preferences_effort=os.getenv("PREFERENCES_REASONING_EFFORT", "low").strip().lower(),
+        planner_effort=os.getenv("PLANNER_REASONING_EFFORT", "medium").strip().lower(),
+        writer_effort=os.getenv("WRITER_REASONING_EFFORT", "medium").strip().lower(),
+        planner_reasoning_tokens=env_int("PLANNER_REASONING_TOKENS", 1500),
+        writer_reasoning_tokens=env_int("WRITER_REASONING_TOKENS", 800),
+        redis_url=os.getenv("REDIS_URL", "").strip(),
     )
