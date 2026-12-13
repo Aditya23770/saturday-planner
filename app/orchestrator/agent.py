@@ -33,6 +33,7 @@ from app.tools import fx, research
 from app.orchestrator import report as report_tool
 from app.tools import explore, geo, getaways, places, planning, sun, travel, weather
 from app.tools import nudges as nudge_tool
+from app.tools import weeks as weeks_tool
 from app.tools import moods as mood_tool
 from app.tools.geo import KNOWN_CITIES, canonical_city
 from app.tools.preferences import (
@@ -297,9 +298,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             prefs.assumptions = [a for a in prefs.assumptions if not a.startswith("No start time given")]
             prefs.assumptions.append(f"Sunrise is at {rise}, so the plan starts at {prefs.start_time} instead of {old}.")
     long_stay = prefs.days >= 2 and not is_edit
+    # 16 to 30 days are planned week by week: the first week day by day, the money over the whole stay
+    span_days = max(prefs.days, prefs.total_days) if long_stay and prefs.weeks else prefs.days
     trip_total = prefs.budget
     if long_stay:   # each day is planned against its share of the budget
-        prefs.budget = round(trip_total / prefs.days, 2)
+        prefs.budget = round(trip_total / span_days, 2)
     stay_days = [day + timedelta(days=i) for i in range(prefs.days)] if long_stay else []
 
     # 3. gather data in parallel: weather, places, events
@@ -615,8 +618,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     want = 1 if is_edit else prefs.days if long_stay else settings.plan_options
     journey = results.get("travel") if isinstance(results.get("travel"), JourneyInfo) else None
     trip_away = bool(journey) or (long_stay and prefs.plan_type == "trip_away")
-    nights = max(0, prefs.days - 1) if trip_away else 0
-    stay_kind = travel.tier(trip_total / max(1, prefs.days), prefs.currency)
+    nights = max(0, span_days - 1) if trip_away else 0
+    stay_kind = travel.tier(trip_total / max(1, span_days), prefs.currency)
     rooms = -(-max(1, prefs.people) // 2)
     night = travel.night_price(stay_kind, prefs.currency, 0, city)
     seen_night = research.band_check(notes.stay_per_night if notes else None, prefs.currency, night,
@@ -643,14 +646,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                     f" typical one worked out from the distance. Check live prices before you book.")
     if trip_away:   # getting there, the nights and each day's basics come out first; the days share the rest
         stay_guess = night * rooms * nights
-        essentials = travel.essentials(prefs.currency, city, prefs.days, prefs.people)
+        essentials = travel.essentials(prefs.currency, city, span_days, prefs.people)
         seen_daily = research.band_check(notes.daily_spend if notes else None, prefs.currency,
-                                         essentials / max(1, prefs.days * prefs.people))
+                                         essentials / max(1, span_days * prefs.people))
         fixed = (journey.round_trip_total if journey else 0) + stay_guess + essentials
         if prefs.budget_assumed:   # no budget given: what this trip usually costs, from the fares, rooms and daily
             # costs found above, with room on top for the things to do
-            daily = seen_daily or essentials / max(1, prefs.days * prefs.people)
-            picked = round(max(fixed + daily * prefs.days * max(1, prefs.people) * 0.6, fixed / 0.7),
+            daily = seen_daily or essentials / max(1, span_days * prefs.people)
+            picked = round(max(fixed + daily * span_days * max(1, prefs.people) * 0.6, fixed / 0.7),
                            -3 if prefs.currency == "INR" else -1)
             if picked > 0:
                 trip_total = picked
@@ -662,7 +665,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                     f" mid-range trip like this usually costs: getting there and back, {nights} nights and each"
                     f" day's spending. Tell me a number and I'll replan.")
         left = trip_total - fixed
-        floor = fixed + (seen_daily or essentials / max(1, prefs.days * prefs.people)) * prefs.days * max(1, prefs.people) * 0.5
+        floor = fixed + (seen_daily or essentials / max(1, span_days * prefs.people)) * span_days * max(1, prefs.people) * 0.5
         if floor > trip_total:
             prefs.assumptions.append(
                 f"{fmt_money(trip_total, prefs.currency)} is tight for this trip: getting there, {nights} nights and"
@@ -672,7 +675,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 prefs.assumptions.append(f"Getting there and the stay take most of the {fmt_money(trip_total, prefs.currency)}"
                                          f" budget, so the days are kept cheap.")
             left = trip_total * 0.2
-        prefs.budget = round(left / max(1, prefs.days), 2)
+        prefs.budget = round(left / max(1, span_days), 2)
     research_text = research.as_context(notes, currency=prefs.currency)
     info = results.get("persona") if isinstance(results.get("persona"), dict) else {}
     place_persona = explore.persona_line(city, info)
@@ -759,15 +762,34 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     if long_stay:
         plan.extra_days = _more_days(plan, prefs, candidates, by_id, stay_forecasts, stay_days, city, loc,
                                      model_days=planning.options_of(data)[1:] if plan.composed_by == "model" else [])
-        plan.label = f"{1 + len(plan.extra_days)} days in {city}"
+        plan.label = (f"{span_days} days in {city}, week by week" if prefs.weeks
+                      else f"{1 + len(plan.extra_days)} days in {city}")
         plan.title = f"Day 1: {plan.title}" if plan.title and not plan.title.startswith("Day 1") else plan.title
         if len(plan.extra_days) + 1 < prefs.days:
             prefs.assumptions.append(f"The places worth your time fill {1 + len(plan.extra_days)} days well, so the "
                                      f"other days are free to rest or wander; ask me for ideas for any of them.")
         plan.overview = _trip_overview(plan, prefs, stay_days, stay_forecasts)
         if follow_up:
-            plan.overview.insert(0, f"Here's your whole {1 + len(plan.extra_days)}-day trip again, "
+            plan.overview.insert(0, f"Here's your whole {span_days if prefs.weeks else 1 + len(plan.extra_days)}-day trip again, "
                                     f"with your change worked in: \u201c{follow_up.rstrip(' .!?')}\u201d.")
+        if prefs.weeks and stay_days:
+            t0 = time.perf_counter()
+            yield step("weeks", f"Outlining all {prefs.weeks} weeks", "running", tool="planWeeks")
+            room = started + settings.total_seconds - settings.writer_seconds - 10 - time.perf_counter()
+            plan.weeks = await weeks_tool.build(llm, plan, prefs, candidates, city, stay_days[0],
+                                                persona=place_persona, research_text=research_text, room=room)
+            by_model = sum(w.planned_by == "model" for w in plan.weeks[1:])
+            yield step("weeks", f"Outlining all {prefs.weeks} weeks", "done",
+                       f"{len(plan.weeks)} weeks, " + ("outlined by the planner" if by_model else "outlined from the places found"),
+                       _ms(t0), "planWeeks")
+            last = stay_days[0] + timedelta(days=span_days - 1)
+            line = (f"Your {span_days} days: {stay_days[0].strftime('%a %-d %b')} to {last.strftime('%a %-d %b')},"
+                    f" week by week, with week 1 planned day by day.")
+            at = next((i for i, x in enumerate(plan.overview) if x.startswith("Your ")), None)
+            if at is None:
+                plan.overview.insert(1 if follow_up else 0, line)
+            else:
+                plan.overview[at] = line
         if stay_days and (stay_days[0] - today).days > 15:
             prefs.assumptions.append("The forecast only reaches 16 days ahead, so check the weather closer to the trip.")
     elif not is_edit:
@@ -814,6 +836,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     if prefs.budget_assumed and (long_stay or journey):
         # no budget given: the picked figure is a guess, so it grows to fit the trip once real prices are in
         spend = (plan.total_cost + sum(d.total_cost for d in plan.extra_days) + plan.essentials
+                 + sum(w.cost for w in plan.weeks[1:])
                  + (plan.journey.round_trip_total if plan.journey else 0) + (plan.stay.total if plan.stay else 0))
         if spend > trip_total:
             step_to = 1000 if prefs.currency == "INR" else 10
@@ -1139,11 +1162,8 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
     out: list[Plan] = []
     offset = KNOWN_CITIES.get(city, {}).get("utc_offset")
     model_days = list(model_days or [])
-    # the planner may say the trip fits in fewer days; then the rules don't pad the rest with filler
-    # Up to 4 days are always all planned; for 5 or more the planner may stop early, but not below 4 days
-    floor = len(days) if len(days) <= 4 else max(4, len(days) - 3)
-    last = max(floor, 1 + len(model_days)) if model_days and first.composed_by == "model" else len(days)
-    last = min(last, len(days))
+    # every day asked for is planned: the model's days first, then the rules (a lighter day where places run thin)
+    last = len(days)
     for i, d in enumerate(days[1:last], start=2):
         dp = prefs.model_copy(deep=True)
         dp.date, dp.day_label = d.isoformat(), d.strftime("%A %-d %b")

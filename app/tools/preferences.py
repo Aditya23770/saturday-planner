@@ -284,17 +284,23 @@ def parse_budget(text: str) -> tuple[float | None, str | None]:
 
 
 _COUNT = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
-          "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "couple of": 2, "few": 3}
-MAX_DAYS = max(1, min(14, env_int("MAX_TRIP_DAYS", 14)))   # the contract holds days to 14
+          "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "couple of": 2, "few": 3}
+MAX_DAYS = max(1, min(15, env_int("MAX_TRIP_DAYS", 15)))   # planned day by day up to here
+MAX_WEEKLY_DAYS = 30   # 16 to 30 days are planned week by week; longer asks get the first 30
 
 
 def parse_days(text: str, cap: bool = True) -> int | None:
-    """How many days a longer stay runs: "5 days", "a week", "two weeks", "fortnight", "4 nights". Capped at 14."""
+    """How many days a longer stay runs: "5 days", "a week", "two weeks", "fortnight", "4 nights", "a month".
+    Capped at MAX_DAYS unless cap is False."""
     limit = MAX_DAYS if cap else 365
     low = text.lower()
-    num = r"(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|couple of|few)"
+    num = r"(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|couple of|few)"
     if re.search(r"\bfortnight\b", low):
-        return MAX_DAYS
+        return min(limit, 14)
+    m = re.search(num + r"[\s-]*months?\b", low)
+    if m:
+        n = _COUNT.get(m.group(1)) or int(m.group(1))
+        return max(2, min(limit, 30 * n))
     m = re.search(num + r"[\s-]*weeks?\b", low)
     if m:
         n = _COUNT.get(m.group(1)) or int(m.group(1))
@@ -1015,9 +1021,21 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     days = (parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None)
             or (parse_days(request) if request else None)
             or ((written_span[1] - written_span[0]).days + 1 if written_span else None))
-    asked_days = parse_days(req.text, cap=False) or 0
+    asked_days = (parse_days(req.text, cap=False) or (parse_days(request, cap=False) if request else None)
+                  or (m.get("days") if isinstance(m.get("days"), int) and not isinstance(m.get("days"), bool) else 0)
+                  or 0)
     if asked_days > MAX_DAYS:
-        notes.append(f"I plan up to {MAX_DAYS} days at a time, so this covers the first {MAX_DAYS}.")
+        # 16 to 30 days: week by week, with the first week planned day by day; longer asks get the first 30
+        prefs.total_days = min(asked_days, MAX_WEEKLY_DAYS)
+        prefs.weeks = -(-prefs.total_days // 7)
+        days = 7
+        if asked_days > MAX_WEEKLY_DAYS:
+            notes.append(f"I can plan up to {MAX_WEEKLY_DAYS} days for now; longer trips are something I'm still "
+                         f"learning. Here are your first {MAX_WEEKLY_DAYS} days, week by week.")
+        else:
+            notes.append(f"For {prefs.total_days} days I plan week by week, with the first week day by day.")
+    elif base and b.weeks and not days:   # a follow-up on a trip planned week by week stays week by week
+        prefs.total_days, prefs.weeks = b.total_days, b.weeks
     prefs.days = max(1, min(MAX_DAYS, days or (b.days if base else 1)))
     if prefs.days >= 3 or (prefs.days == 2 and prefs.trip != "weekend"):
         prefs.trip = "city"      # a longer stay is planned day by day where you are going
@@ -1059,7 +1077,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     # rather than a thin search of parks and cafes. "You decide" widens the search on its own.
     if (prefs.days >= 2 and base is None and not prefs.interests and not prefs.moods
             and not ({"interests", "mood"} & asked)):
-        questions.append(Question(id="interests", text=f"Happy to plan all {prefs.days} days in {prefs.city or 'your city'}."
+        questions.append(Question(id="interests", text=f"Happy to plan all {prefs.total_days or prefs.days} days in {prefs.city or 'your city'}."
                                                        " What do you enjoy, so I can fill each day well?",
                                   options=["Beaches", "Heritage walks", "Temples", "Food trail", "Nightlife",
                                            "You decide"]))
@@ -1071,6 +1089,13 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
             taps = ([f"{cur}15000", f"{cur}30000", f"{cur}60000", f"{cur}100000"] if prefs.currency == "INR"
                     else ["500", "1000", "2000", "4000"])
             questions.append(Question(id="budget", text="Roughly how much for the whole trip, travel and stay included?",
+                                      options=taps + [BUDGET_UNSURE]))
+        elif prefs.days >= 2:   # a stay of several days: amounts for the whole stay, not for an afternoon
+            n = prefs.total_days or prefs.days
+            per_day = (1500, 3000, 6000) if prefs.currency == "INR" else (50, 100, 200)
+            step = 1000 if prefs.currency == "INR" else 50
+            taps = [f"{cur}{int(-(-x * n // step) * step)}" for x in per_day]
+            questions.append(Question(id="budget", text=f"Roughly how much for all {n} days?",
                                       options=taps + [BUDGET_UNSURE]))
         else:
             questions.append(Question(id="budget", text="Roughly how much do you want to spend?",

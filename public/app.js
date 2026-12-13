@@ -244,13 +244,23 @@
       el("p", { class: "plan-summary", text: p.summary || "", hidden: !p.summary }),
       el("div", { class: "meters" },
         meter((p.people || 1) > 1 ? `Spend for ${p.people}` : "Spend", `${money(spend, cur)} of ${money(e.budget, cur)}`, spend / Math.max(1, e.budget)),
-        (p.extra_days || []).length && !p.trip ? meter("Days", `${p.extra_days.length + 1} planned`, 0)
+        (p.weeks || []).length ? meter("Weeks", `${p.weeks.length} planned`, 0)
+        : (p.extra_days || []).length && !p.trip ? meter("Days", `${p.extra_days.length + 1} planned`, 0)
         : p.trip ? meter("Out for", p.trip.back_by ? `${p.trip.leave_at} to ${p.trip.back_by}` : `${p.trip.nights + 1} days`, 0)
           : meter("Time", `${dur(p.total_minutes)} of ${dur(lim)}`, p.total_minutes / Math.max(1, lim)))));
     if ((p.overview || []).length) {
       card.append(el("div", { class: "drive overview" },
         el("p", {}, el("strong", { text: p.overview[0] })),
         ...p.overview.slice(1).map((line) => el("p", { class: "hint", text: line }))));
+    }
+    if ((p.weeks || []).length) {
+      card.append(el("div", { class: "weeks" },
+        ...p.weeks.map((w) => el("section", { class: "week" },
+          el("p", { class: "week-when", text: `Week ${w.week}, ${w.dates}${w.base ? `, staying in ${w.base}` : ""}` }),
+          el("h3", { text: w.title }),
+          (w.highlights || []).length ? el("p", { text: w.highlights.join(", ") }) : null,
+          w.note && el("p", { class: "hint", text: w.note }),
+          w.week > 1 && w.cost ? el("p", { class: "hint", text: `Things to do about ${money(w.cost, cur)}` }) : null))));
     }
     if (p.trip) {
       const tr = p.trip;
@@ -326,7 +336,7 @@
     if (!readOnly) {
       // the plan on screen is the one a follow-up changes
       previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title),
-        days: [p, ...(p.extra_days || [])].slice(0, 14).map((d) => (d.stops || []).slice(0, 8).map((s) => String(s.title || "").slice(0, 90))) };
+        days: [p, ...(p.extra_days || [])].slice(0, 15).map((d) => (d.stops || []).slice(0, 8).map((s) => String(s.title || "").slice(0, 90))) };
       text.placeholder = "Change something, or plan another day";
     }
     return card;

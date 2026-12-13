@@ -458,8 +458,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         context += (f"\nThis is a {days}-day stay. Send one option per day, in order (option 1 is day 1), up to {days}."
                     " No place on two days. The budget and time above are for each day. You own every day: if the places run"
                     " thin, make a lighter day with rest or free time rather than leaving a day out."
-                    + (" If the places worth seeing fit well in fewer days, send fewer and say so in day 1's tradeoffs."
-                       if days >= 5 else f" Send all {days} days; search wider for more places if you need them."))
+                    f" Send all {days} days; search wider for more places if you need them.")
     if follow_up:
         context += (f"\nThis is a follow-up on the trip they already have. They said: \"{follow_up}\". Plan every day"
                     " again with that change made, and keep what they didn't ask to change.")

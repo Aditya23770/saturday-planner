@@ -64,7 +64,7 @@ def test_unsure_budget_is_read_and_defaults_by_place():
     assert default_budget(outing) == 6000
 
 
-def test_long_stay_uses_the_planners_days_and_does_not_pad():
+def test_long_stay_uses_the_planners_days_and_plans_every_day():
     from datetime import date, timedelta
     from app.contracts import Candidate, Preferences
     from app.orchestrator import agent
@@ -83,11 +83,11 @@ def test_long_stay_uses_the_planners_days_and_does_not_pad():
     extra = agent._more_days(first, prefs, cands, by_id, {}, days, "Kuala Lumpur", {"lat": 3.14, "lon": 101.69},
                              model_days=model_days)
     assert [s.candidate_id for s in extra[0].stops] == ["p2", "p3"]
-    assert len(extra) == 3          # the planner said 3 days fit; a week still gets at least 4, never padded to 7
+    assert len(extra) == 6          # every day asked for is planned: the model's two, then the rules' lighter days
     first.extra_days = extra
     lines = agent._trip_overview(first, prefs.model_copy(update={"assumptions": ["You gave a month, not dates"]}), days, {})
-    assert lines[0].startswith("Your 4 days: Sat 6 Feb to Tue 9 Feb")
-    assert "fit well in 4" in lines[1] and "Place 2" in lines[2]
+    assert lines[0].startswith("Your 7 days: Sat 6 Feb to Fri 12 Feb")
+    assert not any("fit well in" in x for x in lines) and "Place 2" in lines[1]
     # a 3-day trip is always planned in full, even when the planner sends fewer days
     short = prefs.model_copy(update={"days": 3})
     extra = agent._more_days(first, short, cands, by_id, {}, days[:3], "Kuala Lumpur", {"lat": 3.14, "lon": 101.69},

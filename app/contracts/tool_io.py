@@ -43,6 +43,11 @@ def _blank_none(value: Any) -> Any:
     return None if isinstance(value, str) and value.strip().lower() in ("", "null", "none", "unknown") else value
 
 
+def _clamp_days(value: Any) -> Any:
+    """A stay longer than we plan is still a stay: keep it in range rather than fail the whole reply."""
+    return max(1, min(90, value)) if isinstance(value, int) and not isinstance(value, bool) else value
+
+
 def _cap(n: int):
     return lambda v: v[:n] if isinstance(v, list) else v
 
@@ -205,7 +210,7 @@ class RouterOut(Contract):
     web_pages: Annotated[int | None, Field(ge=0, le=3)] = None
     trip: Annotated[Literal["city", "day_trip", "weekend"] | None, BeforeValidator(_trip_kind), BeforeValidator(_lower),
                     BeforeValidator(_blank_none)] = None
-    days: Annotated[int | None, Field(ge=1, le=14)] = None
+    days: Annotated[int | None, Field(ge=1, le=90), BeforeValidator(_clamp_days)] = None
     moods: Annotated[StrList, BeforeValidator(_cap(3))] = []
     ask: Annotated[list[AskOut], BeforeValidator(_list), BeforeValidator(_cap(3))] = []
     status: Text(120) = ""

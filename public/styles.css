@@ -141,6 +141,11 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
 /* a trip: the drive sits above the day, so the cost of getting there is never hidden */
 .drive { margin: 14px 0 0; padding: 12px 14px; border-radius: 14px; background: var(--paper); display: grid; gap: 4px; }
 .drive p { margin: 0; }
+.weeks { margin: 14px 0 0; display: grid; gap: 10px; }
+.week { padding: 12px 14px; border-radius: 14px; background: var(--paper); display: grid; gap: 4px; }
+.week p, .week h3 { margin: 0; }
+.week h3 { font-size: 1rem; }
+.week-when { color: var(--muted); font-size: .85rem; }
 .drive-costs { color: var(--muted); font-size: .92rem; }
 .day-two { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--line); }
 .day-two h3 { font-size: 1.15rem; }

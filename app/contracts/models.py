@@ -52,7 +52,7 @@ class PreviousPlan(BaseModel):
     stop_ids: list[str] = Field(default_factory=list, max_length=8)
     stop_names: list[str] = Field(default_factory=list, max_length=8)
     # every day of a stay of several days, each day's stop names, so a follow-up can keep the days it doesn't change
-    days: list[list[str]] = Field(default_factory=list, max_length=14)
+    days: list[list[str]] = Field(default_factory=list, max_length=15)
 
 
 Energy = Literal["low", "medium", "high"]
@@ -87,7 +87,9 @@ class Preferences(BaseModel):
     people: int = 1              # how many are going; the budget is the total for all of them
     kids: bool = False           # children are coming
     trip: str = ""               # "", "city", "day_trip" or "weekend"
-    days: int = 1                # 1 for a day out; up to 14 for a longer stay, planned day by day
+    days: int = 1                # 1 for a day out; up to 15 for a longer stay, planned day by day
+    total_days: int = 0          # 16 to 30 days: the whole stay, planned week by week (days is then the first week)
+    weeks: int = 0               # how many weeks that stay covers; 0 for a stay planned day by day
     moods: list[str] = Field(default_factory=list)   # ids from app/data/moods.json: "sunrise_views", "slow_reset"
     start_given: bool = False    # the person chose the start time, so it is never moved for a sunrise
     end_by: str = ""             # HH:MM they must be done by ("back by noon"), when they said one
@@ -220,6 +222,19 @@ class StayInfo(BaseModel):
     note: str = ""
 
 
+class WeekPlan(BaseModel):
+    """One week of a stay planned week by week (16 to 30 days)."""
+    week: int = 1
+    dates: str = ""           # "Sat 2 Jan to Fri 8 Jan"
+    days: int = 7             # the last week may be short
+    title: str = ""
+    base: str = ""            # where to stay that week
+    highlights: list[str] = Field(default_factory=list, max_length=6)
+    note: str = ""
+    cost: float = 0           # things to do that week, for everyone; not the stay, travel or daily meals
+    planned_by: Literal["model", "rules"] = "model"
+
+
 class Plan(BaseModel):
     label: str = ""           # what sets this option apart: "Easy and close", "Nandi Hills day trip"
     title: str = ""
@@ -242,6 +257,7 @@ class Plan(BaseModel):
     stay: StayInfo | None = None         # where to stay, for a trip away
     extra_days: list["Plan"] = Field(default_factory=list)   # day two of a weekend away
     overview: list[str] = Field(default_factory=list)  # a longer stay: the dates picked and why, then every place
+    weeks: list[WeekPlan] = Field(default_factory=list)   # 16 to 30 days: every week; the first is also day by day
     essentials: float = 0     # a trip away: meals and local rides the stops don't cover, every day, for everyone
     abroad: bool = False      # the trip leaves their home country, so the basics include a local SIM
 
