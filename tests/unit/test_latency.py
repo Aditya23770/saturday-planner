@@ -306,3 +306,23 @@ def test_a_correction_row_that_makes_no_sense_never_breaks_the_plan():
                                      "corrections": [{"field": "city", "value": "Goa", "said": "goa"}, "junk",
                                                      {"field": "hours", "value": 5, "said": "5 hours"}]})
     assert [c.field for c in out.corrections] == ["hours"]
+
+
+def test_a_web_search_gets_its_own_longer_time_limit_from_the_env(monkeypatch):
+    # a planner web search reads its pages too, so 8 seconds cut it off; it now gets WEB_SEARCH_TIMEOUT_S (30)
+    import httpx as _httpx
+    from app.core.config import load_settings
+    from app.tools import explore as _explore
+    seen = []
+
+    def handler(req):
+        seen.append((req.extensions.get("timeout", {}).get("read"), json.loads(req.content).get("timeout")))
+        return _httpx.Response(200, json={"data": {"web": []}})
+    kit = _explore.Kit(http=_httpx.AsyncClient(transport=_httpx.MockTransport(handler)), city="Bangkok",
+                       lat=13.75, lon=100.5, currency="INR", firecrawl_key="k", searches_left=1)
+    asyncio.run(_explore.search_web(kit, "adventure sports"))
+    assert kit.timeout == 8.0 and seen == [(30.0, 29000)]
+    monkeypatch.setenv("WEB_SEARCH_TIMEOUT_S", "45")
+    assert load_settings().web_search_timeout_s == 45
+    monkeypatch.setenv("WEB_SEARCH_TIMEOUT_S", "500")
+    assert load_settings().web_search_timeout_s == 60

@@ -860,6 +860,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                       searches_left=budget.searches if missing or (long_stay and trip_away) else 0,
                       results=settings.web_results_per_search, adds_left=settings.add_places_per_plan,
                       nearby_km=settings.nearby_max_km, timeout=min(8.0, settings.events_timeout_s),
+                      search_timeout=settings.web_search_timeout_s,
                       centres=dict(centres))
     kit.seen_urls |= {pg["url"] for pg in trip_pages if pg.get("url")}
     if llm is not None:

@@ -49,7 +49,7 @@ POST /api/plan {text, ..., history[], previous_plan?, day?, occasion?}
 - User text is passed as data inside delimiters and never concatenated into the system prompt.
 
 ## Config (env)
-`APP_NAME`, `LLM_*`, `LLM_TIMEOUT_SECONDS`, `LLM_MAX_TOKENS_ROUTER`, `LLM_MAX_TOKENS_COMPOSE`, `MAX_REVISIONS`, `HISTORY_WINDOW` (2), `PLACES_RADIUS_M`, `PLACES_TIMEOUT_S`, `EVENTS_TIMEOUT_S`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_DAY`, `FIRECRAWL_API_KEY`, `SEARCH_API_KEY`, `EVENT_DOMAINS_IN`, `EVENT_DOMAINS_GLOBAL`.
+`APP_NAME`, `LLM_*`, `LLM_TIMEOUT_SECONDS`, `LLM_MAX_TOKENS_ROUTER`, `LLM_MAX_TOKENS_COMPOSE`, `MAX_REVISIONS`, `HISTORY_WINDOW` (2), `PLACES_RADIUS_M`, `PLACES_TIMEOUT_S`, `EVENTS_TIMEOUT_S`, `WEB_SEARCH_TIMEOUT_S` (30, 5 to 60), `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_DAY`, `FIRECRAWL_API_KEY`, `SEARCH_API_KEY`, `EVENT_DOMAINS_IN`, `EVENT_DOMAINS_GLOBAL`.
 UI copy: `public/config.json` (examples, loader lines, occasion chips), with random picks each visit.
 
 ## Performance and cost
