@@ -24,7 +24,13 @@ BUDGET_UNSURE = "Not sure, you pick"
 UNSURE_BUDGET_RE = re.compile(
     r"\b(no|not any)\s+(fixed\s+|set\s+|particular\s+)?(idea|clue)\b.{0,40}\b(budget|spend)"
     r"|\b(not sure|don'?t know|do not know|unsure|no fixed|no set)\b.{0,40}\b(budget|how much|spend)"
-    r"|\bbudget\b.{0,30}\b(not sure|don'?t know|no idea|you decide|you pick|up to you)\b", re.I)
+    r"|\bbudget\b.{0,30}\b(not sure|don'?t know|no idea|you decide|you pick|up to you)\b"
+    r"|\b(no|without(\s+a|\s+any)?|(don'?t|do not|doesn'?t|does not)\s+have\s+(a|any)|haven'?t\s+(got\s+)?(a|any))\s+"
+    r"(fixed\s+|set\s+|particular\s+|specific\s+|real\s+|strict\s+)?budget\b(?!\s+(hotel|stay|option|trip|friendly))"
+    r"|\bbudget\b.{0,20}\b(is\s+)?(flexible|open|no\s+(issue|problem|bar|limit|constraint)"
+    r"|not\s+(an?\s+)?(issue|problem|concern|constraint))\b"
+    r"|\b(money|cost|price)\s+(is\s+)?(no|not\s+an?)\s+(issue|problem|object|concern|constraint)\b"
+    r"|\bany\s+budget\b|\bwhatever\s+it\s+costs\b", re.I)
 
 
 def unsure_of_budget(text: str) -> bool:
@@ -1033,7 +1039,8 @@ def quick_questions(req: PlanRequest, prefs: Preferences, m: dict) -> list[Quest
     out: list[Question] = []
     # The model may ask only when the message is thin: it gives at most one of budget and time. Either reader
     # counts, so a bare "2500" the rules miss but the model reads still counts as a budget.
-    has_budget = bool(parse_budget(req.text)[0] or req.budget or m.get("budget") or prefs.budget)
+    has_budget = bool(parse_budget(req.text)[0] or req.budget or m.get("budget") or prefs.budget
+                      or unsure_of_budget(req.text))   # "no budget in mind" is an answer, never asked again
     has_hours = bool(parse_hours(req.text) or req.available_time or m.get("hours") or prefs.hours)
     given = int(has_budget) + int(has_hours)
     raw = m.get("ask") if isinstance(m.get("ask"), list) and given <= 1 else []
