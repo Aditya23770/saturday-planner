@@ -86,31 +86,42 @@ async def _full_case(case: dict, settings: Settings, layer: str, model: str, htt
     llm = _client(settings, layer, model)
     t0 = time.perf_counter()
     plan_ev, story, errors, fallbacks, tools, steps = None, None, [], [], 0, []
+    answers: dict[str, str] = {}
     try:
-        async for ev in agent.run(PlanRequest(text=case["text"]), settings, http, llm, []):
-            kind = ev.get("type")
-            if kind == "plan":
-                plan_ev = ev
-            elif kind == "story":
-                story = ev
-            elif kind == "error":
-                errors.append(ev.get("message", ""))
-            elif kind == "step":
-                if trace and ev.get("status") in ("done", "fallback", "error"):
-                    steps.append(f"{ev.get('id')}|{ev.get('status')}|{ev.get('label', '')}|{str(ev.get('detail', ''))[:220]}")
-                if ev.get("status") == "fallback":
-                    fallbacks.append(ev.get("label", ""))
-                if str(ev.get("id", "")).startswith("tool") and ev.get("status") == "done":
-                    tools += 1
-            elif kind == "clarify":
-                asked = "; ".join(str(q.get("text", ""))[:90] for q in ev.get("questions") or [])
-                errors.append(f"asked a question instead of planning: {asked}")
+        for _attempt in range(2):   # a clarifying question is answered once with its first option, as a person would
+            asked_now: list[dict] = []
+            async for ev in agent.run(PlanRequest(text=case["text"], answers=answers), settings, http, llm, []):
+                kind = ev.get("type")
+                if kind == "plan":
+                    plan_ev = ev
+                elif kind == "story":
+                    story = ev
+                elif kind == "error":
+                    errors.append(ev.get("message", ""))
+                elif kind == "step":
+                    if trace and ev.get("status") in ("done", "fallback", "error"):
+                        steps.append(f"{ev.get('id')}|{ev.get('status')}|{ev.get('label', '')}|"
+                                     f"{str(ev.get('detail', ''))[:220]}")
+                    if ev.get("status") == "fallback":
+                        fallbacks.append(ev.get("label", ""))
+                    if str(ev.get("id", "")).startswith("tool") and ev.get("status") == "done":
+                        tools += 1
+                elif kind == "clarify":
+                    asked_now = ev.get("questions") or []
+            if plan_ev or not asked_now:
+                break
+            if answers:
+                errors.append("asked again after its question was answered")
+                break
+            answers = {str(q.get("id", f"q{i}")): str((q.get("options") or ["2"])[0]) for i, q in enumerate(asked_now)}
     except Exception as exc:
         errors.append(repr(exc)[:200])
     finally:
         await llm.aclose()
     ms = int((time.perf_counter() - t0) * 1000)
     out = {"id": case["id"], "ms": ms, "errors": errors, "fallbacks": fallbacks, "usage": _layer_usage(llm, layer)}
+    if answers:
+        out["answered"] = answers
     if trace:
         out["trace"] = steps[-30:]
     if not plan_ev:
@@ -128,6 +139,8 @@ async def _full_case(case: dict, settings: Settings, layer: str, model: str, htt
         wanted = case.get("cover") or []
         covered = [w for w in wanted if not any(w == m or w in m for m in missing)]
         parts = [plan.composed_by == "model", not hard, len(covered) == len(wanted), tools <= settings.planner_max_tools]
+        if trace:
+            out["stops_detail"] = [f"{s.start} {s.title} ({s.category})" for s in plan.stops]
         out |= {"by_model": plan.composed_by == "model", "hard_issues": [i.message for i in hard][:3],
                 "covered": f"{len(covered)}/{len(wanted)}", "tool_calls": tools, "stops": len(plan.stops)}
     else:
