@@ -700,6 +700,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             yield step("stay", "Finding a place to stay near the plan", "done", label, _ms(t0), "getStays")
         plan.journey, plan.stay = journey, stay
         plan.essentials = essentials
+        plan.abroad = prefs.abroad
         if journey and journey.source == "estimate":
             plan.sources.append("Travel times and fares are typical estimates, worked out from the distance")
     if notes:

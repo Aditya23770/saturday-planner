@@ -862,6 +862,9 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     home = prefs.origin or (near or "")
     abroad = bool(prefs.city and home and country_of(prefs.city) and country_of(home)
                   and country_of(prefs.city) != country_of(home)) or bool(named_country)
+    home_country = country_of(home) if home else ""
+    prefs.abroad = abroad and not (named_country and home_country and named_country.strip().lower() == home_country.lower()
+                                   and country_of(prefs.city) in ("", home_country))
     said = m.get("plan_type") if m.get("plan_type") in ("outing", "day_trip", "trip_away") else ""
     trip_words = re.search(r"\b(trip|travel|holiday|vacation|fly|flight|itinerary|getaway)\b", (req.text + " " + request).lower())
     if prefs.days >= 2 and (abroad or prefs.origin or trip_words or said == "trip_away"):

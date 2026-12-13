@@ -94,6 +94,7 @@ class Preferences(BaseModel):
     origin: str = ""             # the home city they travel from, for a trip away ("from Delhi")
     travel_mode: str = ""       # flight, train, bus or car, when they chose how to get there
     budget_assumed: bool = False  # no budget given (or "not sure"), so we picked a typical one for the place
+    abroad: bool = False         # the trip leaves their home country, so a local SIM is worth listing
 
 
 class Question(BaseModel):
@@ -239,6 +240,7 @@ class Plan(BaseModel):
     extra_days: list["Plan"] = Field(default_factory=list)   # day two of a weekend away
     overview: list[str] = Field(default_factory=list)  # a longer stay: the dates picked and why, then every place
     essentials: float = 0     # a trip away: meals and local rides the stops don't cover, every day, for everyone
+    abroad: bool = False      # the trip leaves their home country, so the basics include a local SIM
 
 
 class Route(BaseModel):
