@@ -275,7 +275,7 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
             await asyncio.sleep(1.05)
         try:
             r = await http.get(NOMINATIM, headers={"User-Agent": USER_AGENT}, timeout=3, params={
-                "q": term, "format": "jsonv2", "limit": 15, "bounded": 1, "viewbox": box,
+                "q": term, "format": "jsonv2", "limit": 30, "bounded": 1, "viewbox": box,
                 "extratags": 1, "addressdetails": 1})
             r.raise_for_status()
             rows = valid_rows(NominatimRow, r.json(), "nominatim")
