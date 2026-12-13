@@ -327,9 +327,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     async def get_research():
         # today's exchange rates load beside the search (free, cached 12 hours), so foreign page prices convert
         asyncio.create_task(fx.ensure(http))
-        found = await asyncio.gather(*(research.scrape_search(q, settings.firecrawl_api_key, http,
-                                                              timeout=research.SEARCH_SECONDS)
-                                       for q in trip_search[:2]), return_exceptions=True)
+        # each search keeps what it found by the deadline: a slow fare search no longer loses the stay pages
+        jobs = [asyncio.create_task(research.scrape_search(q, settings.firecrawl_api_key, http,
+                                                           timeout=research.SEARCH_SECONDS - 1.5))
+                for q in trip_search[:2]]
+        done, late = await asyncio.wait(jobs, timeout=research.SEARCH_SECONDS - 1)
+        for job in late:
+            job.cancel()
+        found = [j.result() for j in jobs if j in done and not j.cancelled() and j.exception() is None]
         pages, urls = [], set()
         for group in found:
             for pg in group if isinstance(group, list) else []:
