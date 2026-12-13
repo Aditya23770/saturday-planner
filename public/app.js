@@ -51,10 +51,20 @@
     if (!navigator.geolocation) return note("This browser can't share a location. Type your city instead.");
     b.textContent = "Finding you…";
     navigator.geolocation.getCurrentPosition(
-      (pos) => { coords = { lat: +pos.coords.latitude.toFixed(4), lon: +pos.coords.longitude.toFixed(4) }; b.setAttribute("aria-pressed", "true"); b.textContent = "Near you"; },
+      (pos) => { coords = { lat: +pos.coords.latitude.toFixed(4), lon: +pos.coords.longitude.toFixed(4) }; b.setAttribute("aria-pressed", "true"); b.textContent = "Location shared"; },
       () => { b.textContent = "Use my location"; note("Location wasn't shared, so I'll go by the city you type."); },
       { timeout: 8000, maximumAge: 600000 });
   });
+
+  // After a send the bar starts fresh: moods, what it's for and the details clear, so the next message only
+  // carries what is picked for it. Answers and follow-ups still carry what was sent; location stays once allowed.
+  function clearPicks() {
+    moods = []; occasion = "";
+    document.querySelectorAll("#moods button, #occasions button, #interests button, #constraints button")
+      .forEach((b) => b.setAttribute("aria-pressed", "false"));
+    ["city", "day", "budget", "hours", "start"].forEach((id) => { $(id).value = ""; });
+    $("moreToggle").setAttribute("aria-expanded", "false"); $("more").hidden = true;
+  }
 
   function note(msg) { const n = $("formNote"); n.textContent = msg; n.hidden = !msg; }
 
@@ -80,6 +90,7 @@
     note("");
     send(body, sentLine(body, moodLabels));
     text.value = ""; text.style.height = "";
+    clearPicks();
   });
 
   $("newChat").addEventListener("click", () => {
@@ -149,8 +160,6 @@
     const go = () => {
       if (!C.ready(state)) return;
       const out = C.request(state, body);
-      if (out.budget != null && C.answers(state).budget) $("budget").value = String(out.budget);
-      if (C.answers(state).hours) $("hours").value = out.available_time;
       const said = Object.values(C.answers(state)).join(", ");
       state = C.send(state); paint();
       send(out, said);

@@ -65,11 +65,11 @@ def test_status_lines_never_leak_internals():
     assert agent.status("Looking for calm cafes near Indiranagar", "x")["text"] == "Looking for calm cafes near Indiranagar"
 
 
-def test_long_day_asks_whether_to_leave_the_city(settings, world):
+def test_long_day_with_every_must_have_plans_in_the_city_without_asking(settings, world):
     events = run(PlanRequest(text="Full day free in Bangalore on Saturday, 6000 budget, love nature"), settings, world)
-    clarify = next(e for e in events if e["type"] == "clarify")
-    trip = next(q for q in clarify["questions"] if q["id"] == "trip")
-    assert "Whole weekend away" in trip["options"] and "You decide" in trip["options"]
+    assert not [e for e in events if e["type"] == "clarify"]
+    prefs = final_plan(events)["prefs"]
+    assert any("day trip" in a for a in prefs["assumptions"])
 
 
 def test_short_city_plan_does_not_ask_about_trips(settings, world):

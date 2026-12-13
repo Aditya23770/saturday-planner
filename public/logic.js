@@ -56,13 +56,13 @@
       || (b.interests || []).length || (b.constraints || []).length || (b.moods || []).length || b.lat != null);
   }
 
-  // The line shown as the user's message when they only tapped: "Date · Sunrise and views, near me".
+  // The line shown as the user's message when they only tapped: "Date · Sunrise and views, from my location".
   function sentLine(b, moodLabels = {}) {
     if (b.text) return b.text;
     const occ = b.occasion ? b.occasion[0].toUpperCase() + b.occasion.slice(1) : "";
     const moods = (b.moods || []).map((m) => moodLabels[m] || m);
     const head = [occ, ...moods].filter(Boolean).join(", ");
-    const where = b.city || (b.lat != null ? "near me" : "");
+    const where = b.city || (b.lat != null ? "from my location" : "");
     const rest = [where, b.day, b.available_time, b.budget != null ? String(b.budget) : "",
       ...(b.interests || []), ...(b.constraints || [])].filter(Boolean).join(", ");
     return [head, rest].filter(Boolean).join(", ") || "Plan my day";

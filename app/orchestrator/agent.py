@@ -180,14 +180,18 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             yield {"type": "done", "stats": _stats(started, llm)}
             return
 
-    # 2. locate: your position if you shared it and it is in this city, else the city centre
+    # 2. locate: the city centre is where places are searched. A shared position is only the starting point,
+    # for travel times and the first leg, never a limit to places right around it.
     yield step("locate", f"Finding {city} on the map", "running", tool="geocodeCity")
     t0 = time.perf_counter()
     loc = None
+    start = None
+    centre = KNOWN_CITIES.get(city)
     if req.lat is not None and req.lon is not None:
-        centre = KNOWN_CITIES.get(city)
         if centre is None or geo.haversine_km((req.lat, req.lon), (centre["lat"], centre["lon"])) <= 60:
-            loc = {"lat": req.lat, "lon": req.lon, "near_you": True}
+            start = (req.lat, req.lon)
+    if centre is not None:
+        loc = {"lat": centre["lat"], "lon": centre["lon"]}
     if loc is None:
         try:
             if geo_task is None or early_city != city:
@@ -197,6 +201,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             loc = await geo_task
         except Exception:
             loc = None
+        if loc is None and start is not None:
+            loc = {"lat": start[0], "lon": start[1]}
     elif geo_task:
         geo_task.cancel()
     if loc is None:
@@ -206,7 +212,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         yield {"type": "done", "stats": _stats(started, llm)}
         return
     yield step("locate", f"Finding {city} on the map", "done",
-               "Starting near you" if loc.get("near_you") else f"{loc['lat']:.3f}, {loc['lon']:.3f}", _ms(t0), "geocodeCity")
+               (f"{city} centre, starting from your location" if start else f"{loc['lat']:.3f}, {loc['lon']:.3f}"),
+               _ms(t0), "geocodeCity")
 
     day = date.fromisoformat(prefs.date)
     # a sunrise in the city: start just before it, unless you chose a start time yourself
@@ -263,7 +270,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
 
     # a trip away: how to get here from the home city, door to door, by the nearest airport, station or bus stand
     origin = canonical_city(prefs.origin) if prefs.origin and not is_edit else ""
-    far_away = (req.lat is not None and req.lon is not None and not loc.get("near_you")
+    far_away = (req.lat is not None and req.lon is not None and start is None
                 and geo.haversine_km((req.lat, req.lon), (loc["lat"], loc["lon"])) > 150)
     if not origin and far_away and not is_edit:   # you shared where you are, and it is far from here
         origin = geo.nearest_city(req.lat, req.lon, 80) or "your location"
@@ -424,7 +431,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         prefs.budget = round(left / max(1, prefs.days), 2)
     info = results.get("persona") if isinstance(results.get("persona"), dict) else {}
     place_persona = explore.persona_line(city, info)
-    log = [("geocodeCity", "near you" if loc.get("near_you") else f"{city} centre"),
+    log = [("geocodeCity", f"{city} centre, starting from your location" if start else f"{city} centre"),
            ("getWeather", wx.get("text") or "no forecast"),
            ("getActivityOptions", f"{len(found)} places within {settings.places_radius_m / 1000:g} km"
             + (f" ({source_note} list)" if source_note else "")),
@@ -481,8 +488,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     plan.weather_note = wx["text"]
     plan.day_label = prefs.day_label
     first = by_id.get(plan.stops[0].candidate_id) if plan.stops else None
-    if loc.get("near_you") and first is not None and first.lat is not None:
-        minutes = geo.leg((loc["lat"], loc["lon"]), (first.lat, first.lon), city, prefs.currency)[0]
+    if start is not None and first is not None and first.lat is not None:
+        minutes = geo.leg(start, (first.lat, first.lon), city, prefs.currency)[0]
         plan.first_leg_min = minutes
         plan.leave_by = planning.to_hhmm(planning.to_min(plan.stops[0].start) - minutes)
     if source_note == "curated":

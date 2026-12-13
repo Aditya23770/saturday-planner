@@ -735,24 +735,29 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         prefs.moods = picked_moods or (list(b.moods) if base else [])
     mood_tool.apply(prefs, prefs.moods)
 
+    # Must-haves, from the brief's required input (city, budget, available time, mood/interests); constraints
+    # are optional. Ask only for what is missing, and never for something they already answered.
+    asked = set(answers)
+    time_given = bool(prefs.hours or prefs.start_time or end_at or window)
     questions: list[Question] = []
-    if not prefs.city:
+    if not prefs.city and "city" not in asked:
         questions.append(Question(id="city", text="Which city are you in?",
                                   options=["Bangalore", "Mumbai", "Delhi", "Hyderabad", "Pune"]))
-    if not prefs.budget and not prefs.hours:
+    if base is None and "mood" not in asked and not has_intent(req, prefs):
+        questions.append(mood_question())
+    if not prefs.budget and "budget" not in asked:
         cur = "₹" if prefs.currency == "INR" else ""
         questions.append(Question(id="budget", text="Roughly how much do you want to spend?",
                                   options=[f"{cur}500", f"{cur}1000", f"{cur}2000", f"{cur}5000"]))
-        if prefs.days == 1 and prefs.trip not in ("weekend", "day_trip"):
-            questions.append(Question(id="hours", text="How much time do you have?",
-                                      options=["2 hours", "4 hours", "6 hours", "Full day"]))
+    if (not time_given and "hours" not in asked and prefs.days == 1
+            and prefs.trip not in ("weekend", "day_trip")):
+        questions.append(Question(id="hours", text="How much time do you have?",
+                                  options=["2 hours", "4 hours", "6 hours", "Full day"]))
     if questions:
-        return prefs, questions[:2]
-    if base is None and not answers:
-        questions = quick_questions(req, prefs, m)
-        if questions:
-            prefs.end_by = end_at or (window[1] if window else "")   # kept for when the answer comes back
-            return prefs, questions
+        prefs.end_by = end_at or (window[1] if window else "")   # kept for when the answers come back
+        return prefs, questions
+    if base is None and wants_trip_question(req, prefs):
+        notes.append(f"I kept the day in and around {prefs.city}. Say \"day trip\" or \"weekend away\" to go further.")
 
     if base is not None:
         prefs.assumptions = list(b.assumptions)
@@ -835,6 +840,25 @@ def canonical_question_id(raw: str) -> str:
         if any(tok == w or (len(w) >= 4 and tok.startswith(w)) for tok in tokens for w in words):
             return key
     return qid
+
+
+MOOD_CHOICES = ["food_trail", "nature_escape", "culture_history", "live_music", "slow_reset",
+                "friends_fun", "books_coffee", "lively_night"]
+
+
+def has_intent(req: PlanRequest, prefs: Preferences) -> bool:
+    """Whether they said anything about the kind of day: words, a mood, what it's for or an interest."""
+    return bool(req.text.strip() or req.moods or req.mood.strip() or req.occasion.strip() or req.interests
+                or prefs.moods or prefs.interests or prefs.occasion)
+
+
+def mood_question() -> Question:
+    from app.tools import moods as mood_tool
+    index = mood_tool.by_id()
+    picks = [index[i]["label"] for i in MOOD_CHOICES if i in index]
+    if len(picks) < 4:
+        picks = [m["label"] for m in mood_tool.table()][:8]
+    return Question(id="mood", text="What kind of day are you after?", options=picks + ["You decide"])
 
 
 def quick_questions(req: PlanRequest, prefs: Preferences, m: dict) -> list[Question]:

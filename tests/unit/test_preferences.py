@@ -36,13 +36,16 @@ def test_hours_and_start():
 
 
 def test_structured_beats_model_and_model_cannot_invent_city():
-    req = PlanRequest(city="Mumbai", budget=900, available_time="2 hours")
+    req = PlanRequest(city="Mumbai", budget=900, available_time="2 hours", interests=["food"])
     prefs, q = merge(req, rule_preferences(req), {"city": "Pune", "budget": 5000, "hours": 9}, TODAY)
     assert (prefs.city, prefs.budget, prefs.hours) == ("Mumbai", 900, 2) and not q
 
 
 def test_defaults_become_visible_assumptions():
     req = PlanRequest(text="something fun in Pune with $ no idea", budget=1000)
+    _, q = merge(req, rule_preferences(req), None, TODAY)
+    assert [x.id for x in q] == ["hours"]          # time is a must-have, so it is asked first
+    req = PlanRequest(text="something fun in Pune with $ no idea", budget=1000, answers={"hours": "not sure"})
     prefs, q = merge(req, rule_preferences(req), None, TODAY)
     assert not q and prefs.hours == 4 and any("4 hours" in a for a in prefs.assumptions)
 
