@@ -157,6 +157,11 @@ class RouterOut(Contract):
     moods: Annotated[StrList, BeforeValidator(_cap(3))] = []
     ask: Annotated[list[AskOut], BeforeValidator(_list), BeforeValidator(_cap(3))] = []
     status: Text(120) = ""
+    normalized: Text(400) = ""   # the latest message as one standalone request, resolved with the recent chat
+    plan_type: Annotated[Literal["outing", "day_trip", "trip_away"] | None, BeforeValidator(_lower),
+                         BeforeValidator(_blank_none)] = None
+    country: Annotated[Text(60) | None, BeforeValidator(_blank_none)] = None
+    travel_queries: Annotated[StrList, BeforeValidator(_cap(1))] = []
 
 
 class PickRow(Contract):
@@ -557,3 +562,36 @@ class RecheckOut(Contract):
     ok: bool
     weather: str
     notes: Annotated[list[Text(200)], Field(max_length=10)] = []
+
+
+# ---------- web research (searchWeb's second step: the model reads the scraped pages) ----------
+
+class ResearchFact(Contract):
+    text: Text(220, min_length=3)
+    url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
+
+
+class ResearchFare(Contract):
+    mode: Literal["flight", "train", "bus", "car", "ferry", "other"]
+    low: Annotated[float, Field(ge=0)]
+    high: Annotated[float, Field(ge=0)] = 0
+    currency: Annotated[str, Field(min_length=3, max_length=3)]
+    one_way: bool = True
+    url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
+
+
+class ResearchBand(Contract):
+    low: Annotated[float, Field(ge=0)] = 0
+    high: Annotated[float, Field(ge=0)] = 0
+    currency: Annotated[str, Field(max_length=3)] = ""
+    url: Annotated[str, Field(max_length=600)] = ""
+
+
+class ResearchOut(Contract):
+    """What the pages say that the trip needs. summary stays under about 1,500 tokens."""
+    summary: Text(5000) = ""
+    facts: Annotated[list[ResearchFact], BeforeValidator(_cap(12))] = []
+    fares: Annotated[list[ResearchFare], BeforeValidator(_cap(4))] = []
+    stay_per_night: ResearchBand | None = None
+    daily_spend: ResearchBand | None = None
+    sources: Annotated[list[str], Field(max_length=10)] = []

@@ -72,7 +72,7 @@ test("anything typed or tapped is enough to send", () => {
 
 test("a tap-only message reads as what was tapped", () => {
   assert.equal(L.sentLine({ moods: ["sunrise_views"] }, { sunrise_views: "Sunrise and views" }), "Sunrise and views");
-  assert.equal(L.sentLine({ occasion: "date", moods: ["slow_reset"], lat: 1 }, { slow_reset: "Slow and quiet" }), "Date, Slow and quiet, near me");
+  assert.equal(L.sentLine({ occasion: "date", moods: ["slow_reset"], lat: 1 }, { slow_reset: "Slow and quiet" }), "Date, Slow and quiet, from my location");
   assert.equal(L.sentLine({ city: "Pune", budget: 2000 }), "Pune, 2000");
   assert.equal(L.sentLine({ text: "hello", moods: ["x"] }), "hello");
   assert.equal(L.sentLine({}), "Plan my day");

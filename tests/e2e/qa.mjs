@@ -115,7 +115,59 @@ await check("Location only: no city question", async () => {
   const P = await page({ geo: [12.9716, 77.5946] }); P.click(P.$("#locate")); await sleep(50);
   const near = P.$("#locate").textContent; P.click(mood(P, "Food trail")); P.submit(); await P.settled();
   const ids = [...P.lastBot().querySelectorAll(".clarify .q")].map((q) => q.getAttribute("aria-label")).join("|");
-  return near === "Near you" && P.sent[0].lat && !/city/i.test(ids) || `near=${near} lat=${P.sent[0]?.lat} qs=${ids}`;
+  return near === "Location shared" && P.sent[0].lat && !/city/i.test(ids) || `near=${near} lat=${P.sent[0]?.lat} qs=${ids}`;
+});
+
+await check("Location alone: asks what kind of day before planning", async () => {
+  const P = await page({ geo: [12.9716, 77.5946] }); P.click(P.$("#locate")); await sleep(50); P.submit(); await P.settled();
+  const ids = [...P.lastBot().querySelectorAll(".clarify .q")].map((q) => q.getAttribute("aria-label")).join("|");
+  const plan = P.lastBot().querySelector(".plan");
+  return P.sent[0]?.lat && /kind of day/i.test(ids) && !/city/i.test(ids) && !plan || `lat=${P.sent[0]?.lat} qs=${ids} plan=${!!plan}`;
+});
+
+await check("Everything picked: plans straight away with no questions", async () => {
+  const P = await page({ geo: [12.97, 77.59] }); P.click(P.$("#locate")); await sleep(50);
+  ["Food trail", "Slow and quiet", "Books and coffee"].forEach((m) => P.click(mood(P, m)));
+  P.click([...P.$("#occasions").querySelectorAll("button")].find((b) => b.textContent === "Friends"));
+  P.click(P.$("#moreToggle")); P.$("#city").value = "Bangalore"; P.$("#day").value = "Saturday";
+  P.$("#budget").value = "3000"; P.$("#hours").value = "6 hours"; P.$("#start").value = "10:00";
+  P.$("#interests").querySelectorAll("button").forEach((b) => P.click(b));
+  P.$("#constraints").querySelectorAll("button").forEach((b) => P.click(b));
+  P.submit(); await P.settled();
+  const qs = P.lastBot().querySelectorAll(".clarify .q").length, plan = !!P.lastBot().querySelector(".plan");
+  return plan && qs === 0 || `plan=${plan} questions=${qs}`;
+});
+
+await check("Location button stays until it is turned on", async () => {
+  const P = await page({ geo: [12.97, 77.59] });
+  P.w.document.head.append(Object.assign(P.w.document.createElement("style"), { textContent: readFileSync(join(ROOT, "styles.css"), "utf8") }));
+  const shown = () => P.w.getComputedStyle(P.$("#locate")).display !== "none";
+  P.$("#text").value = "Pune, Saturday, 4 hours, 2000, food"; P.submit(); await P.settled();
+  P.$("#text").value = "Make it cheaper"; P.submit(); await P.settled();
+  const shownInChat = P.$(".app").dataset.state === "chat" && shown();
+  P.click(P.$("#locate")); await sleep(50);
+  const hiddenOnceOn = !shown();
+  return shownInChat && hiddenOnceOn || `shown=${shownInChat} hiddenOnceOn=${hiddenOnceOn}`;
+});
+
+await check("Picks clear after a send, answers still carry them, and can be picked again", async () => {
+  const P = await page();
+  P.click(mood(P, "Food trail")); P.click(occ(P, "Friends")); P.click(P.$("#moreToggle")); P.$("#budget").value = "1500";
+  P.click(P.$$("#interests button")[0]);
+  P.submit(); await sleep(50);
+  const cleared = !P.$$("#moods button, #occasions button, #interests button").some(pressed) && P.$("#budget").value === "" && P.$("#more").hidden;
+  await P.settled();
+  for (const q of P.lastBot().querySelectorAll(".clarify .q")) { const b = q.querySelector("button.pill"); if (b) P.click(b); }
+  const go = P.lastBot().querySelector(".clarify button.primary"); if (go && !go.disabled) P.click(go);
+  await sleep(300); await P.settled();
+  const ans = P.sent[1] || {};
+  const carried = ans.moods?.[0] === "food_trail" && ans.occasion === "friends" && ans.budget === 1500;
+  P.$("#text").value = "Somewhere quieter"; P.submit(); await sleep(50);
+  const follow = P.sent.at(-1) || {};
+  const freshFollow = !(follow.moods || []).length && !follow.occasion && follow.budget == null && !!follow.previous;
+  P.click(mood(P, "Slow and quiet")); const again = pressed(mood(P, "Slow and quiet"));
+  return cleared && carried && freshFollow && again
+    || "cleared=" + cleared + " carried=" + carried + " " + JSON.stringify(ans).slice(0, 160) + " fresh=" + freshFollow + " again=" + again;
 });
 
 await check("Location tap twice turns it off again", async () => {

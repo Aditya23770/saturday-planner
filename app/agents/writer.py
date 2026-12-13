@@ -20,7 +20,7 @@ SYSTEM = prompts.load("writer")
 _OPEN = re.compile(r"<(summary|tradeoffs|backup)>|<why\s+id\s*=\s*[\"']?([^\"'>\s]+)[\"']?\s*>")
 
 
-def context(prefs: Preferences, plan: Plan, weather: dict, request: str) -> str:
+def context(prefs: Preferences, plan: Plan, weather: dict, request: str, notes: str = "") -> str:
     you = {"mood": prefs.mood, "energy": prefs.energy, "interests": prefs.interests, "occasion": prefs.occasion,
            "budget": fmt_money(prefs.budget, prefs.currency), "hours": prefs.hours, "vegetarian": prefs.vegetarian,
            "avoid_crowds": prefs.avoid_crowds, "other": prefs.other_constraints, "people": prefs.people,
@@ -40,6 +40,10 @@ def context(prefs: Preferences, plan: Plan, weather: dict, request: str) -> str:
         lines.append("Planner's trade-offs: " + " | ".join(plan.tradeoffs))
     if plan.backup:
         lines.append("Planner's plan B: " + plan.backup)
+    if prefs.request:
+        lines.insert(1, f"Standalone request: {prefs.request}")
+    if notes:
+        lines.append(notes[:3000])
     return "\n".join(lines)
 
 
@@ -133,13 +137,13 @@ def restore(plan: Plan) -> WriterOut | None:
 
 
 async def run(llm: LLMClient, prefs: Preferences, plan: Plan, weather: dict, request: str, *,
-              deadline: float, max_tokens: int = 700):
+              deadline: float, max_tokens: int = 700, notes: str = ""):
     """Yields write events, then ("final", WriterOut | None)."""
     t0 = time.perf_counter()
     yield {"type": "step", "id": "write", "label": "Writing why each stop fits you", "status": "running",
            "detail": "", "tool": "generateFinalPlan"}
     messages = [{"role": "system", "content": SYSTEM},
-                {"role": "user", "content": context(prefs, plan, weather, request)}]
+                {"role": "user", "content": context(prefs, plan, weather, request, notes)}]
     stream = TagStream()
     late = False
     wrote = False

@@ -27,6 +27,19 @@ SCRAPE = os.getenv("EVENTS_SCRAPE", "1") != "0"   # read the result pages too, s
 RESULTS = int(os.getenv("EVENTS_RESULTS", "3") or 3)   # the most pages one search may read (credits scale with it)
 EVENT_WORDS = {"music", "theatre", "comedy", "movies", "games"}
 CACHE_SECONDS = 6 * 3600
+PAGES: dict[str, dict] = {}   # url -> {title, url, markdown}: the scraped pages, kept for the research summary
+# Travel and booking pages are research for getting there and the nights, never an event to go to.
+TRAVEL_PAGE = re.compile(r"\b(flights?|airfares?|air tickets?|cheap flights?|airlines?|hotels? in|hotels|hotel deals|holiday packages?|"
+                         r"tour packages?|trip cost|visa|itinerary for \d|\d+ ?(days?|nights?) (trip|itinerary|package))\b", re.I)
+TRAVEL_SITES = ("ixigo.", "makemytrip.", "skyscanner.", "kayak.", "cheapflights.", "expedia.", "goibibo.", "cleartrip.",
+                "booking.com", "agoda.", "airbnb.", "yatra.", "easemytrip.", "trip.com", "thrillophilia.",
+                "traveltriangle.", "pickyourtrail.", "tripadvisor.", "momondo.", "google.com/travel")
+TRAVEL_QUERY = re.compile(r"\b(flights?|airfare|hotels?|hostels?|stays?|packages?|visa)\b", re.I)
+
+
+def is_travel_page(title: str, url: str) -> bool:
+    low = url.lower()
+    return any(site in low for site in TRAVEL_SITES) or bool(TRAVEL_PAGE.search(title or ""))
 _CACHE: dict[str, tuple[float, list[Candidate], str]] = {}
 NOISE = re.compile(r"\b(login|sign in|privacy|careers|terms)\b", re.I)
 
@@ -122,6 +135,11 @@ async def _firecrawl(query: str, sites: list[str], key: str, http: httpx.AsyncCl
     data = body.get("data") if isinstance(body, dict) else None
     rows = data.get("web", []) if isinstance(data, dict) else (data or [])
     rows = [r for r in rows if isinstance(r, dict)]
+    for r in rows:
+        if r.get("markdown") and str(r.get("url", "")).startswith("http"):
+            if len(PAGES) > 60:
+                PAGES.pop(next(iter(PAGES)))
+            PAGES[r["url"]] = {"title": (r.get("title") or "")[:200], "url": r["url"], "markdown": r["markdown"]}
     return [{"title": r.get("title", ""), "url": r.get("url", ""),
              "snippet": excerpt(r.get("markdown") or "") or r.get("description", "")} for r in rows]
 
@@ -164,6 +182,11 @@ async def _keyless(query: str, limit: int) -> list[dict]:
     return await asyncio.wait_for(asyncio.to_thread(run), timeout=7)
 
 
+def pages_for(candidates: list[Candidate]) -> list[dict]:
+    """The scraped pages behind these event leads, for the research summary."""
+    return [PAGES[c.url] for c in candidates if c.url in PAGES]
+
+
 async def search_events(city: str, interests: list[str], day: str, currency: str, extra_queries: list[str],
                         firecrawl_key: str, search_key: str, http: httpx.AsyncClient,
                         timeout: float = 14, pages: int | None = None) -> tuple[list[Candidate], str]:
@@ -171,6 +194,7 @@ async def search_events(city: str, interests: list[str], day: str, currency: str
     limit = pages_needed(pages, interests)
     if limit == 0:
         return [], "skipped"
+    extra_queries = [q for q in extra_queries if not TRAVEL_QUERY.search(q)]   # flights and hotels go to research
     queries = build_queries(city, interests, day, extra_queries)
     sites = sites_for(currency)
     key = f"{city}|{day}|{limit}|{'|'.join(queries)}"
@@ -192,7 +216,7 @@ async def search_events(city: str, interests: list[str], day: str, currency: str
     seen, out = set(), []
     for row in rows:
         url, title = (row.get("url") or "").strip(), (row.get("title") or "").strip()
-        if not url.startswith("http") or not title or NOISE.search(title) or url in seen:
+        if not url.startswith("http") or not title or NOISE.search(title) or url in seen or is_travel_page(title, url):
             continue
         seen.add(url)
         out.append(Candidate(

@@ -14,7 +14,7 @@
   // trip away, plus every further day.
   const totalOf = (p) => (p.total_cost || 0) + (p.trip ? (p.trip.travel_cost || 0) + (p.trip.stay_cost || 0) : 0)
     + (p.journey ? p.journey.round_trip_total || 0 : 0) + (p.stay ? p.stay.total || 0 : 0)
-    + (p.extra_days || []).reduce((a, d) => a + (d.total_cost || 0), 0);
+    + (p.extra_days || []).reduce((a, d) => a + (d.total_cost || 0), 0) + (p.essentials || 0);
 
   // Mood chips: a tap picks, a second tap clears, and past the cap the pick is refused, not swapped.
   function toggleMood(list, id, cap = 3) {
@@ -56,13 +56,13 @@
       || (b.interests || []).length || (b.constraints || []).length || (b.moods || []).length || b.lat != null);
   }
 
-  // The line shown as the user's message when they only tapped: "Date · Sunrise and views, near me".
+  // The line shown as the user's message when they only tapped: "Date · Sunrise and views, from my location".
   function sentLine(b, moodLabels = {}) {
     if (b.text) return b.text;
     const occ = b.occasion ? b.occasion[0].toUpperCase() + b.occasion.slice(1) : "";
     const moods = (b.moods || []).map((m) => moodLabels[m] || m);
     const head = [occ, ...moods].filter(Boolean).join(", ");
-    const where = b.city || (b.lat != null ? "near me" : "");
+    const where = b.city || (b.lat != null ? "from my location" : "");
     const rest = [where, b.day, b.available_time, b.budget != null ? String(b.budget) : "",
       ...(b.interests || []), ...(b.constraints || [])].filter(Boolean).join(", ");
     return [head, rest].filter(Boolean).join(", ") || "Plan my day";

@@ -104,7 +104,7 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
 }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .form-note { margin: 8px 4px 0; color: var(--warn); font-size: .92rem; }
-.app[data-state="chat"] .tools .occasions, .app[data-state="chat"] #locate:not([aria-pressed="true"]) { display: none; }
+.app[data-state="chat"] .tools .occasions, .app[data-state="chat"] #locate[aria-pressed="true"] { display: none; }
 
 /* ---------- messages ---------- */
 .msg { margin: 18px 0; }

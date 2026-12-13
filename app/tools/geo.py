@@ -38,6 +38,51 @@ KNOWN_CITIES: dict[str, dict] = {
     "London": {"lat": 51.5072, "lon": -0.1276, "aliases": ["london"], "currency": "GBP", "speed_kmh": 16, "utc_offset": 0},
 }
 
+# Places people travel to that are not home cities here: found without a network call, and tagged with their
+# country so a trip there is priced as international. Planning still searches the map around them.
+TRAVEL_HUBS: dict[str, dict] = {
+    "Kuala Lumpur": {"lat": 3.1390, "lon": 101.6869, "country": "Malaysia", "aliases": ["kuala lumpur", "kl"]},
+    "Bangkok": {"lat": 13.7563, "lon": 100.5018, "country": "Thailand", "aliases": ["bangkok"]},
+    "Singapore": {"lat": 1.2903, "lon": 103.8520, "country": "Singapore", "aliases": ["singapore"]},
+    "Dubai": {"lat": 25.2048, "lon": 55.2708, "country": "UAE", "aliases": ["dubai"]},
+    "Bali": {"lat": -8.6500, "lon": 115.2167, "country": "Indonesia", "aliases": ["bali", "denpasar"]},
+    "Colombo": {"lat": 6.9271, "lon": 79.8612, "country": "Sri Lanka", "aliases": ["colombo"]},
+    "Kathmandu": {"lat": 27.7172, "lon": 85.3240, "country": "Nepal", "aliases": ["kathmandu"]},
+    "Male": {"lat": 4.1755, "lon": 73.5093, "country": "Maldives", "aliases": ["male", "malé"]},
+    "Tokyo": {"lat": 35.6762, "lon": 139.6503, "country": "Japan", "aliases": ["tokyo"]},
+    "Paris": {"lat": 48.8566, "lon": 2.3522, "country": "France", "aliases": ["paris"]},
+    "Hanoi": {"lat": 21.0278, "lon": 105.8342, "country": "Vietnam", "aliases": ["hanoi"]},
+    "Phuket": {"lat": 7.8804, "lon": 98.3923, "country": "Thailand", "aliases": ["phuket"]},
+    "Jaipur": {"lat": 26.9124, "lon": 75.7873, "country": "India", "aliases": ["jaipur"]},
+    "Udaipur": {"lat": 24.5854, "lon": 73.7125, "country": "India", "aliases": ["udaipur"]},
+    "Manali": {"lat": 32.2432, "lon": 77.1892, "country": "India", "aliases": ["manali"]},
+    "Varanasi": {"lat": 25.3176, "lon": 82.9739, "country": "India", "aliases": ["varanasi", "banaras"]},
+    "Kochi": {"lat": 9.9312, "lon": 76.2673, "country": "India", "aliases": ["kochi", "cochin"]},
+    "Mysore": {"lat": 12.2958, "lon": 76.6394, "country": "India", "aliases": ["mysore", "mysuru"]},
+    "Pondicherry": {"lat": 11.9416, "lon": 79.8083, "country": "India", "aliases": ["pondicherry", "puducherry"]},
+}
+
+# A country is not a place to search: a trip there starts in its main city, and the plan says so.
+COUNTRY_HUBS: dict[str, str] = {
+    "malaysia": "Kuala Lumpur", "thailand": "Bangkok", "singapore": "Singapore", "uae": "Dubai",
+    "united arab emirates": "Dubai", "emirates": "Dubai", "indonesia": "Bali", "sri lanka": "Colombo",
+    "nepal": "Kathmandu", "maldives": "Male", "japan": "Tokyo", "france": "Paris", "vietnam": "Hanoi",
+    "uk": "London", "united kingdom": "London", "england": "London", "britain": "London",
+    "usa": "New York", "united states": "New York", "america": "New York",
+}
+
+
+def country_hub(name: str) -> str:
+    """The main city to start a trip to a country in, or "" when the name is not a country we know."""
+    return COUNTRY_HUBS.get(re.sub(r"\s+", " ", (name or "").strip().lower()), "")
+
+
+def country_of(city: str) -> str:
+    if city in KNOWN_CITIES:
+        return {"INR": "India", "USD": "USA", "GBP": "UK"}.get(KNOWN_CITIES[city].get("currency", ""), "")
+    return TRAVEL_HUBS.get(city, {}).get("country", "")
+
+
 # Typical fares: (base, per km) for a ride; walking under WALK_KM is free.
 FARES = {"INR": (40, 18), "USD": (4, 2.2), "EUR": (4, 2.0), "GBP": (4, 2.0)}
 WALK_KM = 1.2
@@ -49,12 +94,18 @@ def canonical_city(name: str) -> str:
     for city, info in KNOWN_CITIES.items():
         if low == city.lower() or low in info["aliases"]:
             return city
+    for city, info in TRAVEL_HUBS.items():
+        if low == city.lower() or low in info["aliases"]:
+            return city
     return re.sub(r"\s+", " ", name.strip()).title()
 
 
 async def geocode(city: str, http: httpx.AsyncClient) -> dict | None:
     if city in KNOWN_CITIES:
         info = KNOWN_CITIES[city]
+        return {"name": city, "lat": info["lat"], "lon": info["lon"], "source": "table"}
+    if city in TRAVEL_HUBS:
+        info = TRAVEL_HUBS[city]
         return {"name": city, "lat": info["lat"], "lon": info["lon"], "source": "table"}
     response = await http.get(
         "https://nominatim.openstreetmap.org/search",

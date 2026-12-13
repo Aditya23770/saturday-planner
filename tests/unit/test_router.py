@@ -92,11 +92,11 @@ def test_default_day_is_the_coming_saturday(settings, world):
     assert any("No day given" in a for a in plan["assumptions"])
 
 
-def test_location_picks_the_city_and_searches_near_you(settings, world):
+def test_location_picks_the_city_and_is_only_the_starting_point(settings, world):
     assert nearest_city(12.93, 77.62) == "Bangalore" and nearest_city(0, 0) is None
     out = run(PlanRequest(text="3 hours, 1000 rupees, coffee", lat=12.93, lon=77.62), settings, world)
     locate = [e for e in out if e.get("id") == "locate" and e["status"] == "done"][0]
-    assert locate["detail"] == "Starting near you" and final_plan(out)["prefs"]["city"] == "Bangalore"
+    assert locate["detail"] == "Bangalore centre, starting from your location" and final_plan(out)["prefs"]["city"] == "Bangalore"
 
 
 def test_rule_route_lets_real_requests_through():
