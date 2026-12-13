@@ -24,3 +24,13 @@ def test_later_day_summary_reads_as_a_sentence():
     assert text == ("Starts at Panjim view point in Altinho, then a vegetarian-friendly cafe stop, "
                     "and ends at Kegdole Beach in Reis Magos.")
     assert " then ".join(s.title for s in stops) not in text
+
+
+def test_rupee_signs_and_mode_words_are_normalised():
+    out = ResearchOut.model_validate({
+        "fares": [{"mode": "Sleeper train", "low": 800, "high": 1600, "currency": "Rs.", "url": "https://example.com/t"},
+                  {"mode": "Flights", "low": 3500, "currency": "₹", "url": "https://example.com/f"}],
+        "stay_per_night": {"low": 1200, "high": 2500, "currency": "₹", "url": "https://example.com/s"},
+    })
+    assert [(f.mode, f.currency) for f in out.fares] == [("train", "INR"), ("flight", "INR")]
+    assert out.stay_per_night.currency == "INR"

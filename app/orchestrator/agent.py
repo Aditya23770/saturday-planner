@@ -457,6 +457,10 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                            timeout=min(14.0, room))
         except asyncio.TimeoutError:
             notes = None
+        if notes:
+            _log.info("research fares %s stay %s daily %s", [(f.mode, f.low, f.high, f.currency, f.one_way) for f in notes.fares],
+                      notes.stay_per_night and (notes.stay_per_night.low, notes.stay_per_night.high, notes.stay_per_night.currency),
+                      notes.daily_spend and (notes.daily_spend.low, notes.daily_spend.high, notes.daily_spend.currency))
         yield step("research", "Reading the pages I found", "done" if notes else "skipped",
                    f"{len(notes.facts) + len(notes.fares)} facts from {len(found_pages)} pages" if notes
                    else "Couldn't summarise the pages in time; using typical prices.", _ms(t0), "summarisePages")

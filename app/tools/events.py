@@ -34,12 +34,14 @@ TRAVEL_PAGE = re.compile(r"\b(flights?|airfares?|air tickets?|cheap flights?|air
 TRAVEL_SITES = ("ixigo.", "makemytrip.", "skyscanner.", "kayak.", "cheapflights.", "expedia.", "goibibo.", "cleartrip.",
                 "booking.com", "agoda.", "airbnb.", "yatra.", "easemytrip.", "trip.com", "thrillophilia.",
                 "traveltriangle.", "pickyourtrail.", "tripadvisor.", "momondo.", "google.com/travel")
+LISTICLE = re.compile(r"\b(best|top \d+|restaurants|places to (visit|eat)|things to do|to visit)\b", re.I)
 TRAVEL_QUERY = re.compile(r"\b(flights?|airfare|hotels?|hostels?|stays?|packages?|visa)\b", re.I)
 
 
 def is_travel_page(title: str, url: str) -> bool:
     low = url.lower()
-    return any(site in low for site in TRAVEL_SITES) or bool(TRAVEL_PAGE.search(title or ""))
+    return (any(site in low for site in TRAVEL_SITES) or bool(TRAVEL_PAGE.search(title or ""))
+            or bool(LISTICLE.search(title or "") and ("/blog" in low or "/article" in low or "/guide" in low)))
 _CACHE: dict[str, tuple[float, list[Candidate], str]] = {}
 NOISE = re.compile(r"\b(login|sign in|privacy|careers|terms)\b", re.I)
 
