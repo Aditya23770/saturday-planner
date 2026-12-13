@@ -36,7 +36,11 @@ CATEGORY = {
     "market": (300, 20, 60, False),
     "mall": (500, 30, 90, True),
     "heritage": (50, 15, 60, False),
-    "worship": (0, 0, 30, True),
+    "worship": (0, 0, 40, True),
+    "ghat": (0, 0, 45, False),
+    "beach": (0, 0, 75, False),
+    "peak": (0, 0, 90, False),
+    "spa": (1500, 60, 90, True),
     "event": (500, 25, 120, True),
 }
 

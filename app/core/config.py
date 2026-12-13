@@ -27,6 +27,9 @@ class Settings:
     app_name: str
     llm_base_url: str
     llm_model: str
+    preferences_model: str
+    planner_model: str
+    writer_model: str
     llm_api_key: str
     llm_timeout: float
     router_max_tokens: int
@@ -49,6 +52,12 @@ class Settings:
     rate_limit_per_day: int
 
     @property
+    def layer_models(self) -> dict[str, str]:
+        """Which model each layer uses; a layer without its own setting uses LLM_MODEL."""
+        return {"preferences": self.preferences_model or self.llm_model, "planner": self.planner_model or self.llm_model,
+                "writer": self.writer_model or self.llm_model}
+
+    @property
     def llm_ready(self) -> bool:
         return bool(self.llm_model and self.llm_api_key)
 
@@ -58,16 +67,19 @@ def load_settings() -> Settings:
         app_name=os.getenv("APP_NAME", "Saunter").strip() or "Saunter",
         llm_base_url=os.getenv("LLM_BASE_URL", "https://api.together.ai/v1").strip(),
         llm_model=os.getenv("LLM_MODEL", "").strip(),
+        preferences_model=os.getenv("PREFERENCES_LLM_MODEL", "").strip(),
+        planner_model=os.getenv("PLANNER_LLM_MODEL", "").strip(),
+        writer_model=os.getenv("WRITER_LLM_MODEL", "").strip(),
         llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
         llm_timeout=_float("LLM_TIMEOUT_SECONDS", 25),
-        router_max_tokens=_int("LLM_MAX_TOKENS_ROUTER", 450),
+        router_max_tokens=_int("LLM_MAX_TOKENS_ROUTER", 700),
         compose_max_tokens=_int("LLM_MAX_TOKENS_COMPOSE", 1800),
         max_revisions=_int("MAX_REVISIONS", 2),
-        planner_max_steps=_int("PLANNER_MAX_STEPS", 5),
-        planner_max_tools=_int("PLANNER_MAX_TOOLS", 3),
-        planner_seconds=_float("PLANNER_SECONDS", 28),
+        planner_max_steps=_int("PLANNER_MAX_STEPS", 11),
+        planner_max_tools=_int("PLANNER_MAX_TOOLS", 8),
+        planner_seconds=_float("PLANNER_SECONDS", 32),
         writer_seconds=_float("WRITER_SECONDS", 12),
-        writer_max_tokens=_int("WRITER_MAX_TOKENS", 700),
+        writer_max_tokens=_int("WRITER_MAX_TOKENS", 1400),
         total_seconds=_float("TOTAL_SECONDS", 55),
         history_window=_int("HISTORY_WINDOW", 2),
         search_api_key=os.getenv("SEARCH_API_KEY", "").strip(),

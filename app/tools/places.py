@@ -26,7 +26,9 @@ NOMINATIM_TERMS = {"walks": "[leisure=park]", "art": "[tourism=museum]", "books"
                    "movies": "[amenity=cinema]", "theatre": "[amenity=theatre]", "music": "[amenity=pub]",
                    "history": "[historic=monument]", "shopping": "[amenity=marketplace]",
                    "games": "[leisure=amusement_arcade]", "comedy": "[amenity=theatre]",
-                   "kids": "[leisure=playground]"}
+                   "kids": "[leisure=playground]", "spiritual": "[amenity=place_of_worship]",
+                   "beach": "[natural=beach]", "views": "[tourism=viewpoint]", "nightlife": "[amenity=bar]",
+                   "wellness": "[leisure=spa]"}
 CURATED_PATH = Path(__file__).resolve().parent.parent / "data" / "curated.json"
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
 CACHE_SECONDS = 6 * 3600
@@ -43,12 +45,22 @@ ACTIVITY_QUERIES = {
     "theatre": [('["amenity"="theatre"]["name"]', "theatre", 20)],
     "comedy": [('["amenity"~"^(theatre|arts_centre)$"]["name"]', "comedy", 10)],
     "games": [('["leisure"="amusement_arcade"]["name"]', "arcade", 10), ('["shop"="games"]["name"]', "board_games", 10)],
-    "history": [('["historic"~"^(monument|fort|castle|palace|memorial)$"]["name"]', "heritage", 25)],
+    "history": [('["historic"~"^(monument|fort|castle|palace|memorial|archaeological_site|ruins|city_gate)$"]["name"]',
+                 "heritage", 25)],
+    "spiritual": [('["amenity"="place_of_worship"]["name"]', "worship", 30), ('["name"~" Ghat$"]', "ghat", 15)],
+    "beach": [('["natural"="beach"]["name"]', "beach", 12)],
+    "views": [('["tourism"="viewpoint"]["name"]', "viewpoint", 15), ('["natural"="peak"]["name"]', "peak", 8)],
+    "nightlife": [('["amenity"~"^(bar|pub|nightclub|biergarten)$"]["name"]', "pub", 25),
+                  ('["live_music"="yes"]["name"]', "live_music_bar", 15)],
+    "wellness": [('["leisure"="spa"]["name"]', "spa", 10), ('["shop"="massage"]["name"]', "spa", 10)],
     "shopping": [('["amenity"="marketplace"]["name"]', "market", 15), ('["shop"="mall"]["name"]', "mall", 10)],
     "kids": [('["leisure"="playground"]["name"]', "playground", 15), ('["tourism"~"^(zoo|aquarium|theme_park)$"]["name"]', "zoo", 10),
              ('["leisure"="water_park"]["name"]', "water_park", 5)],
 }
 ADULTS_ONLY = {"pub", "live_music_bar"}
+# the kind of place a stop is, so a show gets the time a show takes: a film runs over two hours with ads
+MIN_MINUTES = {"cinema": 140, "theatre": 100, "comedy": 80, "music_venue": 90, "live_music_bar": 75, "event": 90,
+               "beach": 45, "zoo": 75, "water_park": 120, "museum": 45}
 CROWDED_CATEGORIES = {"mall", "market", "arcade", "cinema"}
 
 
@@ -82,7 +94,17 @@ def _category(tags: dict) -> str:
         "cafe": "cafe", "restaurant": "restaurant", "fast_food": "fast_food", "ice_cream": "ice_cream",
         "music_venue": "music_venue", "arts_centre": "arts_centre", "cinema": "cinema", "theatre": "theatre",
         "library": "library", "marketplace": "market", "food_court": "food_court", "pub": "pub", "bar": "pub",
+        "nightclub": "pub", "biergarten": "pub", "place_of_worship": "worship",
     }
+    name = (tags.get("name:en") or tags.get("name") or "")
+    if name.endswith(" Ghat") or name.endswith(" ghat"):
+        return "ghat"
+    if tags.get("natural") == "beach":
+        return "beach"
+    if tags.get("natural") == "peak":
+        return "peak"
+    if leisure == "spa" or tags.get("shop") == "massage":
+        return "spa"
     if amenity in mapping:
         return mapping[amenity]
     if tourism in ("museum", "gallery", "viewpoint"):

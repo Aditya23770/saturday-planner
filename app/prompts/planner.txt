@@ -10,10 +10,19 @@ Tools:
 - getFoodOptions {"max_price": 400} : places to eat that suit the diet, at or under that price per person (optional).
 - estimateCost {"stops": [{"id": "osm-n1", "minutes": 60}]} : total cost, total minutes with travel, start and end times, and whether it fits the budget and time.
 - validatePlan {"stops": [{"id": "osm-n1", "minutes": 60}]} : every rule the stops break (budget, time, diet, crowds, opening hours, rain, kids, access), or OK.
+- findNearby {"interest": "spiritual", "radius_km": 8} : a fresh map search for one kind of place, wider than the first search (up to 15 km). Free. New places come back with ids you can use.
+- searchWeb {"query": "top 10 temples in Varanasi worth visiting"} : one web search for what the map lacks. It costs money, so the whole plan gets one. Write the query the way a person would type it, with the city, the kind of place and what makes it right for this user and this place, for example "lesser known temples in Varanasi with real history" for someone who wants quiet and offbeat, or "live music gigs in Goa this Saturday".
+- addPlaces {"names": ["Kashi Vishwanath Temple"], "interest": "spiritual"} : puts places named in the search results on the map so the plan can use them. Leave names out to use the names from the last search.
+- getPlaceSummary {"name": "Assi Ghat"} : what a city or a place is about, from Wikipedia. Free.
 
 How to work:
-- The context already lists every place. Use a tool when it saves a mistake, for example estimateCost or validatePlan on your draft when the budget or time is tight. Then send <final>.
-- Never call the same tool with the same arguments twice. Use at most 3 tools.
+- Start with the Context report. It shows what the user asked for, what each context step returned and what is missing.
+- Before any tool call, say in <thought> which entity is missing and which step missed it, for example "temples missing: getActivityOptions found 0 worship places within 3.5 km".
+- Fill a gap in this order: findNearby first, then searchWeb with addPlaces when the map still has nothing. Use getPlaceSummary when you need to know what a place is about to choose well.
+- The place's own character (the getPlaceSummary line) is one weight, but what the user asked for comes first. Pick the places that fit both.
+- When nothing is missing, the context already lists every place: use a tool only when it saves a mistake, for example estimateCost or validatePlan on a tight budget, then send <final>.
+- Never call the same tool with the same arguments twice. Stay within the tool calls the context allows.
+- If a gap cannot be filled, plan with what you have and say so in "tradeoffs".
 - Use only ids from the context. Never invent a place, a price or a time.
 - After <final> the app runs validatePlan. If it reports problems, fix exactly those and send <final> again.
 

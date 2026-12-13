@@ -77,6 +77,9 @@ class Preferences(BaseModel):
     days: int = 1                # 1 for a day out; up to 14 for a longer stay, planned day by day
     moods: list[str] = Field(default_factory=list)   # ids from app/data/moods.json: "sunrise_views", "slow_reset"
     start_given: bool = False    # the person chose the start time, so it is never moved for a sunrise
+    end_by: str = ""             # HH:MM they must be done by ("back by noon"), when they said one
+    must_include: list[str] = Field(default_factory=list)  # concrete things they asked for: "a movie", "evening aarti"
+    sun_event: str = ""          # "sunrise" or "sunset" when they want to catch one
 
 
 class Question(BaseModel):

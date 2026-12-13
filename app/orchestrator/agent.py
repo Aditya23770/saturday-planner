@@ -25,7 +25,8 @@ from app.contracts import Candidate, PickOut, Plan, PlanRequest, Preferences
 from app.core.config import Settings
 from app.core.llm import LLMClient, LLMError
 from app.tools import events as events_tool
-from app.tools import geo, getaways, places, planning, sun, weather
+from app.orchestrator import report as report_tool
+from app.tools import explore, geo, getaways, places, planning, sun, weather
 from app.tools import moods as mood_tool
 from app.tools.geo import KNOWN_CITIES, canonical_city
 from app.tools.preferences import (
@@ -209,12 +210,15 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     day = date.fromisoformat(prefs.date)
     # a sunrise in the city: start just before it, unless you chose a start time yourself
     if (not prefs.start_given and not is_edit and prefs.days == 1 and prefs.trip not in ("day_trip", "weekend")
-            and ("sunrise" in req.text.lower() or mood_tool.wants(prefs.moods, "sunrise"))):
+            and (prefs.sun_event == "sunrise" or "sunrise" in req.text.lower()
+                 or mood_tool.wants(prefs.moods, "sunrise"))):
         rise = sun.times(loc["lat"], loc["lon"], day, KNOWN_CITIES.get(city, {}).get("utc_offset"))["sunrise"]
         if rise:
             begin = (planning.to_min(rise) - 30) // 15 * 15
             old = prefs.start_time
             prefs.start_time = planning.to_hhmm(begin)
+            if prefs.end_by and planning.to_min(prefs.end_by) > begin + 60:   # "back by noon" still holds
+                prefs.hours = round((planning.to_min(prefs.end_by) - begin) / 60, 2)
             prefs.assumptions = [a for a in prefs.assumptions if not a.startswith("No start time given")]
             prefs.assumptions.append(f"Sunrise is at {rise}, so the plan starts at {prefs.start_time} instead of {old}.")
     long_stay = prefs.days >= 2 and not is_edit
@@ -226,7 +230,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     # 3. gather data in parallel: weather, places, events
     labels = {"weather": (f"Checking the weather for {prefs.day_label}", "getWeather"),
               "places": ("Finding places on OpenStreetMap", "getActivityOptions"),
-              "events": ("Searching events on that day", "getEventOptions")}
+              "events": ("Searching events on that day", "getEventOptions"),
+              "persona": (f"Reading what {city} is about", "getPlaceSummary")}
 
     span = [date.fromisoformat(d) for d in prefs.range]
     if span:
@@ -252,11 +257,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                                settings.search_api_key, http, settings.events_timeout_s,
                                                pages=prefs.web_pages)
 
+    async def get_persona():
+        return await explore.place_summary(city, http, timeout=min(6.0, settings.places_timeout_s))
+
     for key, (label, tool) in labels.items():
         yield step(key, label, "running", tool=tool)
     t0 = time.perf_counter()
     tasks = {asyncio.create_task(_named(k, f)): k for k, f in
-             (("weather", get_weather), ("places", get_places), ("events", get_events))}
+             (("weather", get_weather), ("places", get_places), ("events", get_events), ("persona", get_persona))}
     results: dict[str, object] = {}
     pending = set(tasks)
     deadline = time.perf_counter() + max(settings.places_timeout_s, settings.events_soft_deadline_s) + 1
@@ -272,13 +280,18 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             if isinstance(value, Exception):
                 fallback = {"weather": "Forecast unavailable; the plan keeps an indoor backup.",
                             "places": "OpenStreetMap did not answer in time; using a fallback list.",
-                            "events": "Event search unavailable; planning with mapped places only."}[key]
+                            "events": "Event search unavailable; planning with mapped places only.",
+                            "persona": "No summary of the place found; planning from what you asked."}[key]
                 yield step(key, label, "fallback", f"{fallback} ({reason(value)})", ms, tool)
             elif key == "weather":
                 yield step(key, label, "done", f"Forecast for {value['date']} loaded" if "date" in value
                            else f"Forecast for {len(value)} days loaded", ms, tool)
             elif key == "places":
                 yield step(key, label, "done", f"{len(value)} places nearby", ms, tool)
+            elif key == "persona":
+                known = ", ".join(value.get("known_for") or []) if isinstance(value, dict) else ""
+                yield step(key, label, "done" if known else "skipped",
+                           f"Known for {known}" if known else "No clear summary found", ms, tool)
             else:
                 leads, provider = value
                 if provider == "skipped":
@@ -347,24 +360,47 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         yield {"type": "leads", "events": [{"name": c.name, "url": c.url, "note": c.note} for c in leads]}
 
     # a listing page ("events in Pune this weekend") is a lead to browse, not a stop to put in the plan
-    candidates = list(found) + [c for c in leads if not events_tool.is_listing(c.name, c.url)]
+    # and a lead about another date or a festival in another month (Dev Diwali in December) is stale
+    plan_days = span or stay_days or [day]
+    candidates = list(found) + [c for c in leads if not events_tool.is_listing(c.name, c.url)
+                                and not events_tool.is_stale(f"{c.name} {c.url}", c.note, plan_days)]
     candidates = planning.drop_avoided(candidates, req.avoid)   # places marked "not for me" never come back
     by_id = {c.id: c for c in candidates}
     on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
     change = (route.edit or req.text) if is_edit else ""
 
-    # 4. the planner agent (ReAct over tagged text): it may call getActivityOptions, getFoodOptions,
-    # estimateCost and validatePlan, then hands over a final plan that the code checker holds to every limit.
+    # 4. the planner agent (ReAct over tagged text). It reads a context report (what you asked for, what each
+    # step returned, what is missing), may rebuild the context with findNearby, searchWeb, addPlaces and
+    # getPlaceSummary, checks drafts with estimateCost and validatePlan, and hands over a final plan that the
+    # code checker holds to every limit.
     plan: Plan | None = None
     data = None
     want = 1 if is_edit or long_stay else 3
+    info = results.get("persona") if isinstance(results.get("persona"), dict) else {}
+    place_persona = explore.persona_line(city, info)
+    log = [("geocodeCity", "near you" if loc.get("near_you") else f"{city} centre"),
+           ("getWeather", wx.get("text") or "no forecast"),
+           ("getActivityOptions", f"{len(found)} places within {settings.places_radius_m / 1000:g} km"
+            + (f" ({source_note} list)" if source_note else "")),
+           ("getEventOptions", f"{len(leads)} web leads" if leads else "no leads")]
+    report = report_tool.build(prefs, log, candidates, place_persona)
+    missing = report_tool.gaps(prefs, candidates)
+    if missing:
+        yield step("coverage", "Checking nothing is missing", "done",
+                   "Missing: " + "; ".join(m.split(":")[0] for m in missing[:3]), None, "checkCoverage")
+    else:
+        yield step("coverage", "Checking nothing is missing", "done", "Every interest has a place", None,
+                   "checkCoverage")
+    kit = explore.Kit(http=http, city=city, lat=loc["lat"], lon=loc["lon"], currency=prefs.currency,
+                      firecrawl_key=settings.firecrawl_api_key, searches_left=1 if missing else 0,
+                      timeout=min(8.0, settings.events_timeout_s))
     if llm is not None:
         deadline = min(started + settings.total_seconds - settings.writer_seconds,
                        time.perf_counter() + settings.planner_seconds)
         async for item in planner_agent.run(llm, prefs, candidates, wx, city, persona=persona, change=change,
                                             on_screen=on_screen, options=want, max_steps=settings.planner_max_steps,
                                             max_tools=settings.planner_max_tools, deadline=deadline,
-                                            max_tokens=settings.compose_max_tokens,
+                                            max_tokens=settings.compose_max_tokens, kit=kit, report=report,
                                             label="Changing the plan" if is_edit else "Planning with tools"):
             if isinstance(item, tuple):
                 result = item[1]
@@ -376,6 +412,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         yield step("draft", "Drafting the plan", "skipped", "Model not configured; using the rule-based planner",
                    tool="generateFinalPlan")
 
+    by_id = {c.id: c for c in candidates}   # the planner may have added places
     if plan is None:
         t0 = time.perf_counter()
         yield step("rules", "Building the plan with rules", "running", tool="generateFinalPlan (rules)")

@@ -134,9 +134,10 @@ class FakeLLM:
 
 @pytest.fixture
 def world():
-    from app.tools import events, places
+    from app.tools import events, explore, places
     places._CACHE.clear()
     events._CACHE.clear()
+    explore._CACHE.clear()
     return World()
 
 

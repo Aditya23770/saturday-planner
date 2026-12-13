@@ -15,7 +15,7 @@ from app.contracts import Candidate, ComposeOut, Issue, Plan, Preferences, Stop
 from app.core.llm import LLMClient
 from app.tools import hours as opening
 from app.tools.geo import haversine_km, leg, map_link
-from app.tools.places import ADULTS_ONLY
+from app.tools.places import ADULTS_ONLY, MIN_MINUTES
 from app.tools.preferences import fmt_money
 
 INTEREST_CATEGORIES = {
@@ -30,6 +30,11 @@ INTEREST_CATEGORIES = {
     "games": {"board_games", "arcade"},
     "history": {"heritage", "museum"},
     "shopping": {"market", "mall"},
+    "spiritual": {"worship", "ghat"},
+    "beach": {"beach"},
+    "views": {"viewpoint", "peak"},
+    "nightlife": {"pub", "live_music_bar"},
+    "wellness": {"spa"},
 }
 MIN_STOP = 25
 RIDE_SEATS = 3  # people who share one ride
@@ -314,8 +319,13 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
     return plan
 
 
+def _floor(c: Candidate) -> int:
+    return max(MIN_STOP, MIN_MINUTES.get(c.category, 0))
+
+
 def _fit_time(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: str) -> list[tuple[Candidate, int, str]]:
-    """Shrink stays, then drop the last stop, until the plan fits the time available."""
+    """Shrink stays (never a show below its running time), then drop a stop, until the plan fits the time.
+    A show is the last thing dropped: a film night without the film is not the plan they asked for."""
     limit = int(prefs.hours * 60)
     picks = list(picks)
     while picks:
@@ -323,13 +333,15 @@ def _fit_time(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city:
         over = plan.total_minutes - limit
         if over <= 0:
             return picks
-        flexible = sum(max(0, m - MIN_STOP) for _, m, _ in picks)
+        flexible = sum(max(0, m - _floor(c)) for c, m, _ in picks)
         if flexible >= over:
             ratio = over / flexible
-            picks = [(c, max(MIN_STOP, math.floor(m - (m - MIN_STOP) * ratio)), w) for c, m, w in picks]
+            picks = [(c, max(_floor(c), math.floor(m - (m - _floor(c)) * ratio)), w) for c, m, w in picks]
             if schedule(picks, prefs, city).total_minutes < plan.total_minutes:
                 continue
-        picks = picks[:-1]
+        shows = [i for i, (c, _, _) in enumerate(picks) if c.category in MIN_MINUTES]
+        drop = next((i for i in range(len(picks) - 1, -1, -1) if i not in shows), len(picks) - 1)
+        picks = picks[:drop] + picks[drop + 1:]
     return picks
 
 
@@ -426,7 +438,8 @@ def picks_from_model(data: dict, by_id: dict[str, Candidate]) -> tuple[list[tupl
             minutes = int(row.get("minutes") or c.duration_min)
         except (TypeError, ValueError):
             minutes = c.duration_min
-        picks.append((c, max(MIN_STOP, min(minutes, 180)), _clean(str(row.get("why", "")))))
+        floor = max(MIN_STOP, MIN_MINUTES.get(c.category, 0))   # a film is never squeezed into an hour
+        picks.append((c, max(floor, min(minutes, 180)), _clean(str(row.get("why", "")))))
     return picks, unknown
 
 

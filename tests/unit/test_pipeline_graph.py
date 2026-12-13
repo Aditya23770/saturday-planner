@@ -174,7 +174,8 @@ def test_writer_reason_for_a_stop_not_in_the_plan_is_dropped(settings, world):
     text = '<summary>Nice.</summary><why id="osm-n1">Fits.</why><why id="osm-n99">Ghost.</why>'
     fake = FakeLLM(parse={"energy": "low"}, replies=[GOOD], writer=text)
     story = next(e for e in run(BRIEF, settings, world, fake) if e["type"] == "story")
-    assert story["why"] == {"osm-n1": "Fits."}
+    assert story["why"]["osm-n1"] == "Fits."
+    assert "osm-n99" not in story["why"]
 
 
 def test_writer_is_skipped_when_time_is_short(settings, world):

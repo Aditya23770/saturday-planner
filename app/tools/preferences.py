@@ -18,19 +18,39 @@ from app.tools.geo import KNOWN_CITIES, canonical_city
 DEFAULT_BUDGET = {"INR": 2000.0, "USD": 80.0, "EUR": 70.0, "GBP": 60.0}
 DEFAULT_HOURS = 4.0
 
+# Words that mean each interest in a message. A word ending in "$" must end there ("tea$" is not "team").
+# The interest names are the vocabulary in app/contracts (INTERESTS); places.py maps each one to map searches.
 INTEREST_WORDS = {
-    "food": ["food", "eat", "dinner", "lunch", "brunch", "cafe", "café", "coffee", "snack", "dessert", "chaat"],
-    "music": ["music", "gig", "concert", "jazz", "live band", "open mic", "singing", "dj"],
-    "walks": ["walk", "stroll", "park", "nature", "lake", "garden", "outdoors", "green"],
-    "art": ["art", "museum", "gallery", "exhibition", "painting", "photography"],
+    "food": ["food", "eat", "dinner", "lunch", "brunch", "breakfast", "cafe", "café", "coffee", "snack", "dessert",
+             "chaat", "seafood", "street food", "biryani", "thali", "tea$", "chai$", "bakery"],
+    "music": ["music", "gig", "concert", "jazz", "live band", "open mic", "singing", "dj$", "karaoke", "qawwali"],
+    "walks": ["walk", "stroll", "park$", "parks$", "nature", "lake", "garden", "outdoors", "green", "trek", "hike",
+              "trail", "picnic"],
+    "views": ["sunrise", "sunset", "viewpoint", "view point", "hilltop", "scenic", "skyline", "golden hour",
+              "lookout", "great view"],
+    "beach": ["beach", "seaside", "sea face", "seafront", "sea shore", "coast", "promenade", "by the sea"],
+    "spiritual": ["temple", "mandir", "ghat", "aarti", "spiritual", "pilgrim", "shrine", "church", "mosque",
+                  "masjid", "dargah", "gurudwara", "gurdwara", "monastery", "meditat", "pray"],
+    "art": ["art$", "arts$", "museum", "gallery", "exhibition", "painting", "photography"],
     "books": ["book", "library", "reading", "bookstore"],
-    "movies": ["movie", "film", "cinema"],
-    "games": ["board game", "games", "gaming", "arcade", "bowling"],
+    "movies": ["movie", "film", "cinema", "multiplex", "imax", "screening"],
+    "games": ["board game", "games", "gaming", "arcade", "bowling", "escape room"],
     "comedy": ["comedy", "stand-up", "standup", "improv"],
-    "history": ["history", "heritage", "temple", "fort", "palace", "monument"],
-    "shopping": ["shopping", "market", "flea", "thrift"],
-    "theatre": ["theatre", "theater", "play", "drama"],
+    "history": ["history", "heritage", "fort$", "forts$", "palace", "monument", "ruins", "stepwell", "old city"],
+    "shopping": ["shopping", "market", "flea", "thrift", "bazaar"],
+    "theatre": ["theatre", "theater", "stage play", "a play$", "drama", "musical", "natak"],
+    "nightlife": ["pub$", "pubs$", "bar$", "bars$", "nightlife", "night out", "drinks", "brewery", "club$", "clubbing"],
+    "wellness": ["spa$", "massage", "yoga", "wellness", "sauna"],
 }
+# phrases that name one concrete thing to put in the plan; the planner must cover each with a stop
+MUST_PHRASES = [
+    (r"\b(movie|film|cinema|imax)\b", "a movie"), (r"\baarti\b", "an aarti"), (r"\bghats?\b", "the ghats"),
+    (r"\b(temple|mandir)s?\b", "a temple"), (r"\bbeach(es)?\b", "the beach"), (r"\bsunrise\b", "the sunrise"),
+    (r"\bsunset\b", "the sunset"), (r"\b(live music|live band|gig|concert)\b", "live music"),
+    (r"\b(stand-?up|comedy)\b", "a comedy show"), (r"\bseafood\b", "seafood"), (r"\b(tea|chai)\b", "tea"),
+    (r"\b(play|drama|theatre|theater)\b(?! ?(area|ground|zone))", "a stage show"), (r"\bmuseum\b", "a museum"),
+    (r"\bfort\b", "a fort"), (r"\b(street food|food walk)\b", "street food"), (r"\b(trek|hike)\b", "a trek"),
+]
 LOW_ENERGY = ["tired", "exhausted", "lazy", "chill", "relax", "low energy", "sleepy", "drained", "slow"]
 HIGH_ENERGY = ["energetic", "adventurous", "active", "pumped", "excited", "lively", "party"]
 CROWD_WORDS = ["crowd", "quiet", "calm", "peaceful", "not busy", "less busy", "no rush"]
@@ -39,7 +59,28 @@ STEP_FREE_WORDS = ["wheelchair", "step-free", "step free", "no stairs", "elderly
 
 
 def _has(text: str, words: list[str]) -> bool:
-    return any(re.search(r"(?<![a-z])" + re.escape(w), text) for w in words)
+    return any(re.search(r"(?<![a-z])" + (re.escape(w[:-1]) + r"(?![a-z])" if w.endswith("$") else re.escape(w)), text)
+               for w in words)
+
+
+def find_interests(low: str) -> list[str]:
+    """Interests the text names. "Movie theatre" is a cinema, not a stage play, and "play area" is for kids."""
+    found = [k for k, words in INTEREST_WORDS.items() if _has(low, words)]
+    if "movies" in found and "theatre" in found and not re.search(r"\b(stage|drama|musical|natak|a play)\b", low):
+        found.remove("theatre")
+    return found
+
+
+def find_musts(low: str) -> list[str]:
+    musts = [label for pattern, label in MUST_PHRASES if re.search(pattern, low)]
+    if "a movie" in musts and "a stage show" in musts and not re.search(r"\b(stage|drama|musical|a play)\b", low):
+        musts.remove("a stage show")
+    return list(dict.fromkeys(musts))[:4]
+
+
+def find_sun_event(low: str) -> str:
+    rise, fall = re.search(r"\bsunrise|first light|dawn\b", low), re.search(r"\bsunset|golden hour|dusk\b", low)
+    return "sunrise" if rise and not fall else "sunset" if fall and not rise else ""
 
 
 def parse_hours(text: str) -> float | None:
@@ -108,7 +149,8 @@ def parse_window(text: str) -> tuple[str, str] | None:
 
 def parse_until(text: str) -> str | None:
     """An end time on its own: "till 6pm", "until 18:00", "back by 7 pm", "done before 9"."""
-    m = re.search(r"\b(?:till|until|untill|before|back by|home by|done by|free till|free until)\s+" + _T, text.lower())
+    low = re.sub(r"\bnoon\b", "12 pm", re.sub(r"\bmidday\b", "12 pm", text.lower()))
+    m = re.search(r"\b(?:till|until|untill|before|back by|home by|done by|free till|free until)\s+" + _T, low)
     if not m:
         return None
     h, mi, half = m.groups()
@@ -274,7 +316,18 @@ def parse_range(text: str, today: date) -> list[date]:
             b = parse_day(f"{m.group(3)} {(m.group(4) or mon)[:3]}", today)
             if a and b and a <= b:
                 days = [a + timedelta(days=i) for i in range((b - a).days + 1)]
-        elif len(named) >= 2 and re.search(r"\b(or|and|to|between|-)\b", low):
+        elif len(named) >= 2 and re.search(r"\band\b", low) and not re.search(r"\bor\b", low):
+            # "next Saturday and Sunday": days in the order written, each the next one after the last
+            order = sorted(named, key=lambda i: min(m.start() for m in re.finditer(
+                r"\b" + WEEKDAYS[i][:3] + r"[a-z]*\b", low)))
+            first = order[0]
+            ahead = (first - today.weekday()) % 7
+            if re.search(r"\bnext\s+" + WEEKDAYS[first][:3], low):
+                ahead = (7 - today.weekday()) + first   # the one in next week
+            days = [today + timedelta(days=ahead)]
+            for i in order[1:]:
+                days.append(days[-1] + timedelta(days=(i - days[-1].weekday()) % 7 or 7))
+        elif len(named) >= 2 and re.search(r"\b(or|to|between|-)\b", low):
             first, last = named[0], named[-1]
             if re.search(r"\b(to|between|till|until|-)\b", low) and len(named) == 2:
                 start = today + timedelta(days=(first - today.weekday()) % 7)
@@ -328,7 +381,7 @@ def rule_preferences(req: PlanRequest) -> Preferences:
     blob = " ".join([req.text, req.mood, req.available_time, " ".join(req.interests), " ".join(req.constraints)])
     low = blob.lower()
     budget, currency = parse_budget(req.text)
-    interests = [k for k, words in INTEREST_WORDS.items() if _has(low, words)]
+    interests = find_interests(low)
     energy = "low" if _has(low, LOW_ENERGY) else "high" if _has(low, HIGH_ENERGY) else "medium"
     return Preferences(
         city=parse_city(req.text) or "",
@@ -344,6 +397,8 @@ def rule_preferences(req: PlanRequest) -> Preferences:
         avoid_crowds=_has(low, CROWD_WORDS),
         indoor_only=_has(low, INDOOR_WORDS),
         step_free=_has(low, STEP_FREE_WORDS),
+        must_include=find_musts(low),
+        sun_event=find_sun_event(low),
     )
 
 
@@ -532,11 +587,16 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     hours = _first(span_hours, ans_hours, text_hours, parse_hours(req.available_time or ""),
                    mval("hours", (int, float)), rules.hours, b.hours)
 
-    new_interests = [i.lower() for i in req.interests] + [i.lower() for i in strs(m.get("interests"), 8, 30)] + rules.interests
+    from app.contracts import canonical_interests
+    new_interests = canonical_interests([i.lower() for i in req.interests] + strs(m.get("interests"), 8, 30)) + rules.interests
     interests = list(dict.fromkeys(new_interests or b.interests))
     if base and new_interests and re.search(r"\b(add|also|more)\b", req.text.lower()):
         interests = list(dict.fromkeys(b.interests + new_interests))
-    interests = [i for i in interests if i][:6]
+    interests = [i for i in interests if i][:8]
+    musts = list(dict.fromkeys(rules.must_include + strs(m.get("must_include"), 4, 60)
+                               + (b.must_include if base else [])))[:4]
+    sun_event = rules.sun_event or (m.get("sun_event") if m.get("sun_event") in ("sunrise", "sunset") else "") \
+        or (b.sun_event if base else "")
 
     def flag(name: str, words: list[str]) -> bool:
         said = m.get(name)
@@ -552,8 +612,14 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     # a span ("this weekend", "20 to 24 Dec") is compared day by day later; a day picked in the UI pins it
     span = [] if (answers.get("day") or req.day) else (parse_range(req.text, today)
                                                        or parse_range(mval("day", str) or "", today))
+    if not span and mval("day_end", str) and mval("day", str):   # the model read a stay: "Sat and Sun"
+        span = parse_range(f"{mval('day', str)} and {mval('day_end', str)}", today)
+    stay_days = parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None) or 0
     if span:
         plan_day = span[0]
+        consecutive = all((b2 - a2).days == 1 for a2, b2 in zip(span, span[1:]))
+        if consecutive and (stay_days >= 2 or re.search(r"\b(trip|getaway|stay|away|both days)\b", req.text.lower())):
+            span = []   # both days are part of the trip, so they are planned, not compared
     assumed_day = plan_day is None
     if plan_day is None or plan_day < today:
         plan_day = today + timedelta(days=(5 - today.weekday()) % 7)
@@ -588,7 +654,10 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         kids=bool(KID_RE.search(req.text.lower())) or m.get("kids") is True or (b.kids if base else False),
         trip=(trip_from_answer(answers.get("trip", "")) or parse_trip(req.text)
               or (m.get("trip") if m.get("trip") in ("city", "day_trip", "weekend") else "") or (b.trip if base else "")),
+        must_include=musts,
+        sun_event=sun_event,
     )
+    given_start = bool(prefs.start_time)   # said by them, the form or the model; not worked back from an end time
     if prefs.kids and "kids" not in prefs.interests:
         prefs.interests = prefs.interests + ["kids"]
     if prefs.vegan:
@@ -658,7 +727,8 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
             prefs.start_time = f"{begin // 60:02d}:{begin % 60:02d}"
             prefs.hours = min(prefs.hours, (_hm(end_at) - begin) / 60)
             prefs.assumptions.append(f"You're free until {end_at}, so the plan starts at {prefs.start_time}.")
-    prefs.start_given = bool(prefs.start_time)
+    prefs.start_given = given_start
+    prefs.end_by = end_at or (window[1] if window else "")
     if not prefs.start_time:
         from app.tools import moods as mood_tool
         late = (not away and not long_stay and prefs.hours <= 6

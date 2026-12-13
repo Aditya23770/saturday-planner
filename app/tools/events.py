@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import time
+from datetime import date
 
 import httpx
 
@@ -31,13 +32,45 @@ NOISE = re.compile(r"\b(login|sign in|privacy|careers|terms)\b", re.I)
 
 
 LISTING = re.compile(r"\b(book tickets|things to do|events? (in|this|near)|this weekend|upcoming|top \d+|best \d+|"
-                     r"what'?s on|calendar|all events)\b", re.I)
+                     r"what'?s on|calendar|all events|shows? live in|movie tickets|showtimes|online booking|"
+                     r"comedy shows in|concerts in|plays in|events today)\b", re.I)
+LISTING_PATHS = ("/explore/",)                       # bookmyshow's browse pages
+LISTING_ENDS = ("/events", "/this-weekend", "/movies", "/plays", "/comedy-shows", "/concerts")
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+# festivals that fall in set months, so a page about one is stale the rest of the year
+FESTIVALS = {r"dev (deepawali|diwali)|diwali|deepavali|chhath": {10, 11}, r"\bholi\b": {2, 3},
+             r"navratri|durga puja|dussehra|garba": {9, 10}, r"ganesh chaturthi|ganeshotsav": {8, 9},
+             r"christmas": {12}, r"new year'?s? eve": {12}, r"onam": {8, 9}, r"pongal|sankranti|lohri": {1}}
 
 
 def is_listing(title: str, url: str) -> bool:
     """True for a page that lists many events rather than describing one."""
     path = url.split("?")[0].rstrip("/").lower()
-    return bool(LISTING.search(title)) or path.endswith(("/events", "/this-weekend")) or "-this-weekend-" in path
+    if LISTING.search(title) or path.endswith(LISTING_ENDS) or "-this-weekend-" in path:
+        return True
+    return any(p in path + "/" for p in LISTING_PATHS)
+
+
+def is_stale(title: str, note: str, days: list[date]) -> bool:
+    """True when a lead names a festival or a year that is not on the plan's days, or its title or link names a
+    day that is not one of them. A note's dates are left alone, since a run of shows lists many."""
+    low = f"{title} {note}".lower()
+    if not days:
+        return False
+    months = {d.month for d in days}
+    for pattern, when in FESTIVALS.items():
+        if re.search(pattern, low) and not (when & months):
+            return True
+    years = {int(y) for y in re.findall(r"\b(20[2-3]\d)\b", low)}
+    if years and not (years & {d.year for d in days}):
+        return True
+    for m in re.finditer(r"\b(\d{1,2})(?:st|nd|rd|th)?[\s-]+(" + "|".join(MONTHS) + r")[a-z]*\b|\b("
+                         + "|".join(MONTHS) + r")[a-z]*[\s-]+(\d{1,2})(?:st|nd|rd|th)?\b", title.lower()):
+        day_n = int(m.group(1) or m.group(4))
+        month = MONTHS.index((m.group(2) or m.group(3))[:3]) + 1
+        if 1 <= day_n <= 31 and not any(d.month == month and d.day == day_n for d in days):
+            return True
+    return False
 
 
 def sites_for(currency: str) -> list[str]:

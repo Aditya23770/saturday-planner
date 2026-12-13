@@ -64,6 +64,52 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
 
+
+# ---------- the interest vocabulary ----------
+# Every interest the planner understands. The extractor must answer with these words; anything it says that
+# means the same thing is mapped here, so "temples" and "mandir" both reach the place search as "spiritual".
+INTERESTS = ("food", "music", "walks", "views", "beach", "spiritual", "art", "books", "movies", "games", "comedy",
+             "history", "shopping", "theatre", "nightlife", "wellness", "kids")
+INTEREST_ALIASES = {
+    "eat": "food", "eating": "food", "dinner": "food", "lunch": "food", "brunch": "food", "breakfast": "food",
+    "cafe": "food", "cafes": "food", "coffee": "food", "tea": "food", "chai": "food", "seafood": "food",
+    "street food": "food", "restaurant": "food", "restaurants": "food", "dessert": "food", "snacks": "food",
+    "gig": "music", "gigs": "music", "concert": "music", "concerts": "music", "live music": "music", "jazz": "music",
+    "walk": "walks", "walking": "walks", "park": "walks", "parks": "walks", "nature": "walks", "garden": "walks",
+    "gardens": "walks", "lake": "walks", "trek": "walks", "trekking": "walks", "hike": "walks", "hiking": "walks",
+    "outdoors": "walks", "sunrise": "views", "sunset": "views", "viewpoint": "views", "viewpoints": "views",
+    "view": "views", "scenic": "views", "hills": "views", "beaches": "beach", "sea": "beach", "coast": "beach",
+    "seaside": "beach", "temple": "spiritual", "temples": "spiritual", "ghat": "spiritual", "ghats": "spiritual",
+    "aarti": "spiritual", "mandir": "spiritual", "church": "spiritual", "mosque": "spiritual", "dargah": "spiritual",
+    "gurudwara": "spiritual", "monastery": "spiritual", "religious": "spiritual", "pilgrimage": "spiritual",
+    "meditation": "spiritual", "museum": "art", "museums": "art", "gallery": "art", "galleries": "art",
+    "bookshop": "books", "bookstore": "books", "library": "books", "reading": "books", "movie": "movies",
+    "film": "movies", "films": "movies", "cinema": "movies", "board games": "games", "arcade": "games",
+    "bowling": "games", "gaming": "games", "stand-up": "comedy", "standup": "comedy", "improv": "comedy",
+    "heritage": "history", "fort": "history", "forts": "history", "palace": "history", "monument": "history",
+    "monuments": "history", "market": "shopping", "markets": "shopping", "mall": "shopping", "play": "theatre",
+    "plays": "theatre", "drama": "theatre", "musical": "theatre", "theater": "theatre", "pub": "nightlife",
+    "pubs": "nightlife", "bar": "nightlife", "bars": "nightlife", "club": "nightlife", "drinks": "nightlife",
+    "brewery": "nightlife", "spa": "wellness", "massage": "wellness", "yoga": "wellness", "children": "kids",
+    "family": "kids",
+}
+
+
+def canonical_interests(value: Any) -> Any:
+    """Map each interest to the vocabulary and drop what isn't in it, so every one reaches a place search."""
+    if not isinstance(value, list):
+        return value
+    out: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        word = item.strip().lower()
+        word = word if word in INTERESTS else INTEREST_ALIASES.get(word, INTEREST_ALIASES.get(word.rstrip("s"), ""))
+        if word and word not in out:
+            out.append(word)
+    return out
+
+
 # ---------- model answers ----------
 
 class AskOut(Contract):
@@ -89,7 +135,10 @@ class RouterOut(Contract):
     hours: Annotated[float | None, Field(ge=0, le=72)] = None
     start_time: HHMM = None
     energy: Annotated[Literal["low", "medium", "high"] | None, BeforeValidator(_lower), BeforeValidator(_blank_none)] = None
-    interests: Annotated[StrList, BeforeValidator(_cap(8))] = []
+    interests: Annotated[StrList, BeforeValidator(canonical_interests), BeforeValidator(_list), BeforeValidator(_cap(8))] = []
+    must_include: Annotated[list[Text(60)], BeforeValidator(_list), BeforeValidator(_cap(4))] = []
+    sun_event: Annotated[Literal["sunrise", "sunset"] | None, BeforeValidator(_lower), BeforeValidator(_blank_none)] = None
+    day_end: Annotated[Annotated[str, Field(max_length=60)] | None, BeforeValidator(_blank_none)] = None
     vegetarian: bool | None = None
     vegan: bool | None = None
     avoid_crowds: bool | None = None

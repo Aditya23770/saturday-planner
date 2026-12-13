@@ -75,8 +75,10 @@ def extract_json(text: str) -> dict:
 
 class LLMClient:
     def __init__(self, base_url: str, model: str, api_key: str, timeout: float = 25.0,
-                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, models: dict[str, str] | None = None) -> None:
         self.model = model
+        # one model per layer ("preferences", "planner", "writer"); a layer with none uses the default model
+        self.models = {k: v for k, v in (models or {}).items() if v}
         self.usage = Usage()
         self._timeout = timeout
         self._http = httpx.AsyncClient(
@@ -86,10 +88,16 @@ class LLMClient:
             transport=transport,
         )
 
+    def model_for(self, label: str) -> str:
+        """The model for a call, by its label: route is parseUserPreferences, write is the writer, and every
+        other call (plan, revise, compose, pick_places) belongs to the planner."""
+        layer = "preferences" if label.startswith("route") else "writer" if label.startswith("write") else "planner"
+        return self.models.get(layer) or self.model
+
     async def chat_json(self, system: str, user: str, max_tokens: int = 700, temperature: float = 0.3,
                         label: str = "") -> dict:
         body = {
-            "model": self.model,
+            "model": self.model_for(label),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "max_tokens": max_tokens,
             "temperature": temperature,
@@ -170,7 +178,7 @@ class LLMClient:
                         label: str = "") -> str:
         """A multi-turn call that returns plain text. Used by the planner agent, whose turns are tagged text
         (a tool call or a final answer) rather than one JSON object. Thinking tags are removed."""
-        body = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
+        body = {"model": self.model_for(label), "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
                 "reasoning_effort": "low"}
         started = time.perf_counter()
         try:
@@ -198,7 +206,7 @@ class LLMClient:
                           label: str = ""):
         """Yield the reply as it is written (server-sent events). If the provider will not stream, the whole
         reply comes back as one piece, so callers handle both the same way."""
-        body = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
+        body = {"model": self.model_for(label), "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
                 "reasoning_effort": "low", "stream": True, "stream_options": {"include_usage": True}}
         started = time.perf_counter()
         usage: dict = {}
