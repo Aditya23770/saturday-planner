@@ -276,6 +276,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     t0 = time.perf_counter()
     loc = None
     start = None
+    map_busy = False
     centre = KNOWN_CITIES.get(city)
     area = prefs.area if prefs.area and prefs.area.strip().lower() != city.strip().lower() else ""
     if area:
@@ -315,6 +316,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                         geo_task.cancel()
                     geo_task = asyncio.create_task(geo.geocode(city, http))
                 loc = await geo_task
+            except geo.MapBusy:
+                map_busy = True
+                loc = None
             except Exception:
                 loc = None
         geo_task = None
@@ -327,6 +331,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             loc = {"lat": req.lat, "lon": req.lon}
     if geo_task:
         geo_task.cancel()
+    if loc is None and map_busy:
+        # the map services refused us (too many lookups), so the place may be fine: say so, don't ask which city
+        yield step("locate", f"Finding {city} on the map", "failed", "The map services are busy right now.", _ms(t0),
+                   "geocodeCity")
+        yield {"type": "reply", "kind": "help", "text": f"I couldn't look up {city} just now because the map services are busy. "
+                                        "Please try again in a minute."}
+        yield {"type": "done", "stats": _stats(started, llm)}
+        return
     if loc is None:
         yield step("locate", f"Finding {city} on the map", "failed", f"Could not find {city}.", _ms(t0), "geocodeCity")
         yield {"type": "clarify", "questions": [{"id": "city", "text": f"I couldn't find {city}. Which city did you mean?",

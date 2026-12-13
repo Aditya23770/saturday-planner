@@ -342,3 +342,43 @@ def test_a_long_silent_step_sends_pings_without_cancelling_the_work():
     out = asyncio.run(collect())
     assert out[0] == {"type": "step", "n": 1} and out[-1] == {"type": "plan", "n": 2}
     assert out.count(None) >= 2   # pings while waiting, and the slow step still finished
+
+
+def test_ooty_is_found_from_our_own_list_with_no_lookup():
+    from app.tools import geo
+
+    def handler(req):
+        raise AssertionError("no lookup should be made for a town on our list")
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    got = asyncio.run(geo.geocode("Ooty", http))
+    assert got and abs(got["lat"] - 11.41) < 0.1 and abs(got["lon"] - 76.69) < 0.1
+
+
+def test_a_refused_map_lookup_falls_back_to_open_meteo():
+    # Nominatim's free server answered 629 (too many requests) and the plan said "Could not find Ooty"
+    from app.tools import geo
+
+    def handler(req):
+        if req.url.host == "nominatim.openstreetmap.org":
+            return httpx.Response(629)
+        assert req.url.params["name"] == "Kodaikanal"
+        return httpx.Response(200, json={"results": [{"latitude": 10.23, "longitude": 77.49}]})
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    got = asyncio.run(geo.geocode("Kodaikanal", http))
+    assert got == {"name": "Kodaikanal", "lat": 10.23, "lon": 77.49, "source": "open-meteo"}
+
+
+def test_when_every_map_lookup_fails_it_says_busy_not_unknown():
+    import pytest
+
+    from app.tools import geo
+
+    def handler(req):
+        return httpx.Response(629 if "nominatim" in req.url.host else 503)
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(geo.MapBusy):
+        asyncio.run(geo.geocode("Kodaikanal", http))
+
+    def empty(req):   # a place neither service knows is still "not found"
+        return httpx.Response(200, json=[] if "nominatim" in req.url.host else {"results": []})
+    assert asyncio.run(geo.geocode("Nowhereville", httpx.AsyncClient(transport=httpx.MockTransport(empty)))) is None

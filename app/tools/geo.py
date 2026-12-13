@@ -100,25 +100,67 @@ def canonical_city(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip()).title()
 
 
+class MapBusy(Exception):
+    """Every map lookup service refused or failed, so the place may well exist: say the map is busy."""
+
+
+def _getaway(name: str) -> dict | None:
+    """A town on our own getaways list (Ooty, Coorg, ...), found by name with no lookup at all."""
+    from app.tools.getaways import _load
+    key = name.strip().lower()
+    for rows in _load().values():
+        for row in rows:
+            if str(row.get("name", "")).strip().lower() == key and row.get("lat") is not None:
+                return {"name": row["name"], "lat": row["lat"], "lon": row["lon"], "source": "table"}
+    return None
+
+
+async def _open_meteo(name: str, http: httpx.AsyncClient) -> dict | None:
+    """The second lookup: Open-Meteo's free place search, used when OpenStreetMap's refuses or finds nothing.
+    It takes a plain place name, so "Area, City" is searched by its first part (callers check the distance)."""
+    query = name.split(",")[0].strip()
+    response = await http.get("https://geocoding-api.open-meteo.com/v1/search",
+                              params={"name": query, "count": 1, "format": "json"},
+                              headers={"User-Agent": USER_AGENT}, timeout=6)
+    response.raise_for_status()
+    rows = (response.json() or {}).get("results") or []
+    if not rows or rows[0].get("latitude") is None:
+        return None
+    return {"name": name, "lat": float(rows[0]["latitude"]), "lon": float(rows[0]["longitude"]), "source": "open-meteo"}
+
+
 async def geocode(city: str, http: httpx.AsyncClient) -> dict | None:
+    """Where a place is: our own tables first, then OpenStreetMap (Nominatim), then Open-Meteo.
+    None when the place was not found; MapBusy when no lookup service answered at all."""
     if city in KNOWN_CITIES:
         info = KNOWN_CITIES[city]
         return {"name": city, "lat": info["lat"], "lon": info["lon"], "source": "table"}
     if city in TRAVEL_HUBS:
         info = TRAVEL_HUBS[city]
         return {"name": city, "lat": info["lat"], "lon": info["lon"], "source": "table"}
-    response = await http.get(
-        "https://nominatim.openstreetmap.org/search",
-        params={"q": city, "format": "json", "limit": 1},
-        headers={"User-Agent": USER_AGENT},
-        timeout=6,
-    )
-    response.raise_for_status()
-    from app.contracts import GeocodeRow, valid_rows
-    rows = valid_rows(GeocodeRow, response.json(), "geocode")
-    if not rows:
+    if (known := _getaway(city)) is not None:
+        return known
+    failed = None
+    try:
+        response = await http.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": city, "format": "json", "limit": 1},
+            headers={"User-Agent": USER_AGENT},
+            timeout=6,
+        )
+        response.raise_for_status()   # a 429 or 629 means the free server is limiting us, not that the place is unknown
+        from app.contracts import GeocodeRow, valid_rows
+        rows = valid_rows(GeocodeRow, response.json(), "geocode")
+        if rows:
+            return {"name": city, "lat": rows[0]["lat"], "lon": rows[0]["lon"], "source": "nominatim"}
+    except Exception as exc:
+        failed = exc
+    try:
+        return await _open_meteo(city, http)
+    except Exception as exc:
+        if failed is not None:
+            raise MapBusy(f"no map lookup answered for {city!r}") from exc
         return None
-    return {"name": city, "lat": rows[0]["lat"], "lon": rows[0]["lon"], "source": "nominatim"}
 
 
 def haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
