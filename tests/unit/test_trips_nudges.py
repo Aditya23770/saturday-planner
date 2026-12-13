@@ -150,3 +150,49 @@ def test_tool_caps_per_layer_default_to_ten(monkeypatch):
         monkeypatch.delenv(k, raising=False)
     s = load_settings()
     assert s.layer_tool_caps == {"preferences": 10, "planner": 10, "writer": 10} and s.web_searches_per_plan == 3
+
+
+# ---------- benchmark ----------
+
+def test_bench_is_off_without_its_token(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    monkeypatch.delenv("BENCH_TOKEN", raising=False)
+    assert TestClient(app).get("/api/bench?layer=preferences&model=x").status_code == 404
+    monkeypatch.setenv("BENCH_TOKEN", "secret-token")
+    assert TestClient(app).get("/api/bench?layer=preferences&model=x&token=wrong").status_code == 404
+
+
+def test_bench_scores_parsed_entities():
+    from app import bench
+    assert len(bench.cases()) == 10
+    prefs = Preferences(city="Varanasi", budget=2000, hours=5, interests=["spiritual", "food"], must_include=["an aarti"])
+    score, missed = bench.score_prefs(prefs, bench.cases(["varanasi_spiritual"])[0]["expect"])
+    assert score == 1 and missed == []
+    score, missed = bench.score_prefs(Preferences(city="Varanasi", budget=2000), {"city": "Varanasi", "hours": 5})
+    assert score == 0.5 and missed and missed[0].startswith("hours")
+
+
+def test_bench_full_run_scores_even_when_the_model_fails(monkeypatch, world, settings):
+    """A model that errors still gives a scored row (the rules plan), and nothing crashes."""
+    import asyncio
+    from dataclasses import replace
+
+    import httpx
+
+    from app import bench
+    from app.core.llm import LLMClient
+
+    def broken(request):
+        return httpx.Response(500, json={"error": "down"})
+
+    monkeypatch.setattr(bench, "_client", lambda s, layer, model: LLMClient(
+        "https://llm.test/v1", "test-model", "k", transport=httpx.MockTransport(broken), models={layer: model}))
+    s = replace(settings, llm_api_key="k", llm_model="test-model")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(world.handler)) as http:
+            return await bench.run(s, "planner", "some/model", ["bangalore_movie"], http=http)
+    out = asyncio.run(go())
+    row = out["results"][0]
+    assert out["cases"] == 1 and "score" in row and row.get("by_model") is False

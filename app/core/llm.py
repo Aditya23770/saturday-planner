@@ -88,11 +88,15 @@ class LLMClient:
             transport=transport,
         )
 
+    @staticmethod
+    def layer_of(label: str) -> str:
+        """Which layer a call belongs to, by its label: route is parseUserPreferences, write is the writer, and
+        every other call (plan, revise, compose, pick_places) belongs to the planner."""
+        return "preferences" if label.startswith("route") else "writer" if label.startswith("write") else "planner"
+
     def model_for(self, label: str) -> str:
-        """The model for a call, by its label: route is parseUserPreferences, write is the writer, and every
-        other call (plan, revise, compose, pick_places) belongs to the planner."""
-        layer = "preferences" if label.startswith("route") else "writer" if label.startswith("write") else "planner"
-        return self.models.get(layer) or self.model
+        """The model for a call, by its label."""
+        return self.models.get(self.layer_of(label)) or self.model
 
     async def chat_json(self, system: str, user: str, max_tokens: int = 700, temperature: float = 0.3,
                         label: str = "") -> dict:

@@ -119,6 +119,24 @@ async def diag(request: Request) -> dict:
     return out
 
 
+@app.get("/api/bench")
+async def bench(request: Request) -> dict:
+    """Model benchmark on the golden set: one layer, one model, some cases. Off unless BENCH_TOKEN is set, and
+    then only for a request that carries that token. Turned off again after a benchmark run."""
+    import hmac
+    token = os.getenv("BENCH_TOKEN", "")
+    given = request.query_params.get("token", "")
+    if not token or not hmac.compare_digest(token, given):
+        raise HTTPException(status_code=404)
+    from app import bench as bench_tool
+    settings = load_settings()
+    layer, model = request.query_params.get("layer", ""), request.query_params.get("model", "").strip()
+    if layer not in bench_tool.LAYERS or not model or not settings.llm_api_key:
+        return {"error": "Give layer (preferences, planner or writer) and model."}
+    ids = [i for i in request.query_params.get("cases", "").split(",") if i] or None
+    return await bench_tool.run(settings, layer, model, ids)
+
+
 async def _over_limit(request: Request) -> JSONResponse | None:
     """The per-IP limits every endpoint that does work shares."""
     settings = load_settings()
