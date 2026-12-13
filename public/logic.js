@@ -50,6 +50,24 @@
     };
   }
 
-  const api = { money, dur, totalOf, toggleMood, readLines, applyStory };
+  // Anything the user typed or tapped is enough to plan: words, a mood, what it's for, their location, a detail.
+  function canSend(b) {
+    return !!(b.text || b.city || b.day || b.available_time || b.start_time || b.budget != null || b.occasion
+      || (b.interests || []).length || (b.constraints || []).length || (b.moods || []).length || b.lat != null);
+  }
+
+  // The line shown as the user's message when they only tapped: "Date · Sunrise and views, near me".
+  function sentLine(b, moodLabels = {}) {
+    if (b.text) return b.text;
+    const occ = b.occasion ? b.occasion[0].toUpperCase() + b.occasion.slice(1) : "";
+    const moods = (b.moods || []).map((m) => moodLabels[m] || m);
+    const head = [occ, ...moods].filter(Boolean).join(", ");
+    const where = b.city || (b.lat != null ? "near me" : "");
+    const rest = [where, b.day, b.available_time, b.budget != null ? String(b.budget) : "",
+      ...(b.interests || []), ...(b.constraints || [])].filter(Boolean).join(", ");
+    return [head, rest].filter(Boolean).join(", ") || "Plan my day";
+  }
+
+  const api = { money, dur, totalOf, toggleMood, readLines, applyStory, canSend, sentLine };
   if (typeof module === "object" && module.exports) module.exports = api; else root.Logic = api;
 })(typeof window !== "undefined" ? window : globalThis);

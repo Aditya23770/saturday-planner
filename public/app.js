@@ -12,6 +12,7 @@
   let coords = null;         // {lat, lon} only after the user allows it
   let occasion = "";
   let firstAsk = "";
+  let moodLabels = {};       // mood id to its label, for the line shown when only chips were tapped
   let moods = [];            // ids of the mood chips tapped, at most 3         // the message that started this plan, for saving and planning it again
 
   // ---------- small helpers ----------
@@ -26,7 +27,7 @@
     kids.flat().forEach((k) => k != null && k !== false && n.append(k));
     return n;
   };
-  const { money, dur, totalOf, toggleMood, readLines, applyStory } = window.Logic;
+  const { money, dur, totalOf, toggleMood, readLines, applyStory, canSend, sentLine } = window.Logic;
   const SKY = [[0, "--sky-night"], [7, "--sky-morning"], [11, "--sky-noon"], [15, "--sky-afternoon"], [18, "--sky-dusk"], [20, "--sky-night"]];
   const skyFor = (hhmm) => { const h = parseInt(hhmm, 10); let v = SKY[0][1]; SKY.forEach(([s, c]) => { if (h >= s) v = c; }); return `var(${v})`; };
   const safeUrl = (u) => (/^https?:\/\//i.test(u || "") ? u : null);
@@ -75,8 +76,9 @@
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const body = readForm();
-    if (!body.text && !body.city && !body.interests.length) { note("Tell me a little about your day first, or pick an example."); text.focus(); return; }
-    send(body, body.text || [body.city, body.day, body.available_time].filter(Boolean).join(", ") || "Plan my day");
+    if (!canSend(body)) { note("Tell me a little about your day first, or tap a mood or an example."); text.focus(); return; }
+    note("");
+    send(body, sentLine(body, moodLabels));
     text.value = ""; text.style.height = "";
   });
 
@@ -566,6 +568,7 @@
   function paintMoods(list) {
     const box = $("moods");
     if (!list.length) return;
+    list.forEach((m) => { moodLabels[m.id] = m.label; });
     box.replaceChildren(...list.map((m) => el("button", { type: "button", class: "chip mood", "data-v": m.id, "aria-pressed": "false",
       title: m.description, text: m.label, onclick: (e) => {
         const out = toggleMood(moods, m.id, 3);

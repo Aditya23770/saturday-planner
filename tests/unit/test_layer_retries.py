@@ -81,3 +81,11 @@ def test_the_writer_stream_is_retried_before_any_text():
 
     assert asyncio.run(go()) == "Hello"
     assert calls["n"] == 2
+
+
+def test_a_tap_alone_counts_as_input():
+    from app.contracts import PlanRequest
+    assert not PlanRequest().has_input()
+    for kw in ({"moods": ["sunrise_views"]}, {"occasion": "date"}, {"lat": 12.9, "lon": 77.6}, {"budget": 2000},
+               {"constraints": ["vegetarian"]}, {"day": "Sunday"}, {"text": "Pune"}):
+        assert PlanRequest(**kw).has_input(), kw
