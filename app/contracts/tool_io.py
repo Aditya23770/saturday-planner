@@ -218,6 +218,11 @@ class RouterOut(Contract):
     plan_type: Annotated[Literal["outing", "day_trip", "trip_away"] | None, BeforeValidator(_lower),
                          BeforeValidator(_blank_none)] = None
     country: Annotated[Text(60) | None, BeforeValidator(_blank_none)] = None
+    # a neighbourhood or landmark inside "city" ("HSR Layout" in Bangalore); empty when the place is a city itself
+    area: Annotated[Text(60) | None, BeforeValidator(_blank_none)] = None
+    # how much planning the request needs, so a quick evening out is not given a week-long trip's time and effort
+    complexity: Annotated[Literal["simple", "standard", "complex"] | None, BeforeValidator(_lower),
+                          BeforeValidator(_blank_none)] = None
     travel_queries: Annotated[StrList, BeforeValidator(_cap(1))] = []
     # whether the earlier turns belong to this request: decided here, so later layers never guess
     context: Annotated[Literal["same_trip", "new_trip", "none"] | None, BeforeValidator(_lower),
@@ -300,19 +305,40 @@ def _extras(value: Any) -> Any:
     return good[:6]
 
 
+CORRECTABLE = ("budget", "hours", "people", "kids", "vegetarian", "avoid_crowds", "step_free", "indoor_only")
+
+
+class CorrectionOut(Contract):
+    """The planner going back on something the first step misread, quoting the user's own words for it."""
+    field: Literal["budget", "hours", "people", "kids", "vegetarian", "avoid_crowds", "step_free", "indoor_only"]
+    value: float | bool
+    said: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+def _corrections(value: Any) -> Any:
+    # a correction is a nice-to-have: keep the rows that make sense, never fail the plan over it
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, dict) and v.get("field") in CORRECTABLE and str(v.get("said") or "").strip()
+            and isinstance(v.get("value"), (int, float, bool))][:4]
+
+
 class ComposeOut(Contract):
     """Model call 2: one to three plans (or one per day of a longer stay, up to 7), each a list of place ids
     with minutes and a reason, and for a trip the things worth buying or trying there."""
     options: Annotated[list[OptionOut], BeforeValidator(_cap(7)), Field(min_length=1)]
     dropped: Annotated[list[DroppedOut], BeforeValidator(_drop_bad)] = []
     extras: Annotated[list[ExtraOut], BeforeValidator(_extras)] = []
+    corrections: Annotated[list[CorrectionOut], BeforeValidator(_corrections)] = []
 
     @model_validator(mode="before")
     @classmethod
     def _one_plan(cls, data: Any) -> Any:
         # one plan sent on its own is the same answer, so wrap it rather than spend a retry
         if isinstance(data, dict) and "options" not in data and "stops" in data:
-            return {"options": [data]}
+            # the lists that belong to the whole answer stay at the top, not inside the one plan
+            top = {k: data[k] for k in ("dropped", "extras", "corrections") if k in data}
+            return {"options": [{k: v for k, v in data.items() if k not in top}], **top}
         return data
 
 
@@ -449,6 +475,7 @@ class NominatimRow(Contract):
     osm_id: int | None = None
     extratags: dict | None = None
     address: dict | None = None
+    namedetails: dict | None = None
 
 
 class GeocodeRow(Contract):

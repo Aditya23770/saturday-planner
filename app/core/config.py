@@ -59,6 +59,7 @@ class Settings:
     places_timeout_s: float
     events_timeout_s: float
     events_soft_deadline_s: float
+    web_search_timeout_s: float
     rate_limit_per_minute: int
     rate_limit_per_day: int
     preferences_effort: str
@@ -136,6 +137,8 @@ def load_settings() -> Settings:
         places_timeout_s=env_float("PLACES_TIMEOUT_S", 9),
         events_timeout_s=env_float("EVENTS_TIMEOUT_S", 14),
         events_soft_deadline_s=env_float("EVENTS_SOFT_DEADLINE_S", 11),
+        # one planner web search (Firecrawl search and page reads), 5 to 60 seconds
+        web_search_timeout_s=min(60.0, max(5.0, env_float("WEB_SEARCH_TIMEOUT_S", 60))),
         rate_limit_per_minute=env_int("RATE_LIMIT_PER_MINUTE", 10),
         rate_limit_per_day=env_int("RATE_LIMIT_PER_DAY", 100),
         preferences_effort=os.getenv("PREFERENCES_REASONING_EFFORT", "low").strip().lower(),

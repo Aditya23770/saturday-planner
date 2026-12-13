@@ -16,6 +16,7 @@ import httpx
 
 from app.contracts import Candidate, CuratedRow, NominatimRow, valid_rows
 from app.tools.costs import typical
+from app.tools.names import display_name, english_area, english_name
 from app.tools.geo import USER_AGENT, haversine_km
 
 # Public Overpass servers, raced: the first good answer wins. Mirrors that answered with HTML error pages
@@ -73,12 +74,13 @@ MIN_MINUTES = {"adventure": 90, "cinema": 140, "theatre": 100, "comedy": 80, "mu
 CROWDED_CATEGORIES = {"mall", "market", "arcade", "cinema"}
 
 
-def _query(lat: float, lon: float, radius: int, interests: list[str], vegetarian: bool) -> tuple[str, list[str]]:
+def _query(lat: float, lon: float, radius: int, interests: list[str], vegetarian: bool,
+           food_too: bool = True) -> tuple[str, list[str]]:
     parts, cats = [], []
     food = [('["amenity"="cafe"]["name"]', "cafe", 60), ('["amenity"="restaurant"]["name"]', "restaurant", 80)]
     if vegetarian:
         food.insert(0, ('["amenity"~"^(restaurant|cafe|fast_food)$"]["diet:vegetarian"~"^(yes|only)$"]', "veg_restaurant", 60))
-    groups = list(food)
+    groups = list(food) if food_too else []
     for interest in interests:
         groups += ACTIVITY_QUERIES.get(interest, [])
     if not any(i in ACTIVITY_QUERIES for i in interests):
@@ -147,8 +149,7 @@ FOOD = {"cafe", "restaurant", "veg_restaurant", "fast_food", "ice_cream", "baker
 
 def _to_candidate(el: dict, currency: str) -> Candidate | None:
     tags = el.get("tags") or {}
-    name = tags.get("name:en") or tags.get("name")
-    if not name:
+    if not (tags.get("name") or english_name(tags)):
         return None
     lat = el.get("lat") or (el.get("center") or {}).get("lat")
     lon = el.get("lon") or (el.get("center") or {}).get("lon")
@@ -163,9 +164,10 @@ def _to_candidate(el: dict, currency: str) -> Candidate | None:
         veg = True  # these almost always have vegetarian options
     if tags.get("fee") == "no":
         cost = 0
-    area = tags.get("addr:suburb") or tags.get("addr:neighbourhood") or tags.get("addr:street") or ""
+    area = english_area(tags, "addr:suburb", "addr:neighbourhood", "addr:street")
+    name = display_name(tags, cat, area)
     return Candidate(
-        id=f"osm-{el.get('type', 'n')[0]}{el.get('id')}", name=name[:80], kind="food" if cat in FOOD else "activity",
+        id=f"osm-{el.get('type', 'n')[0]}{el.get('id')}", name=name, kind="food" if cat in FOOD else "activity",
         category=cat, lat=lat, lon=lon, area=area[:50], cost_pp=cost, duration_min=minutes, indoor=indoor,
         crowded=cat in CROWDED_CATEGORIES, veg_friendly=veg if cat in FOOD else None,
         tags=[t for t in (tags.get("cuisine", "").split(";")[:2]) if t], source="OpenStreetMap",
@@ -192,13 +194,15 @@ def _score(c: Candidate, centre: tuple[float, float], tag_count: int) -> float:
 
 
 async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: bool, currency: str,
-                     http: httpx.AsyncClient, radius: int = 3500, timeout: float = 9, days: int = 1) -> list[Candidate]:
+                     http: httpx.AsyncClient, radius: int = 3500, timeout: float = 9, days: int = 1,
+                     food_too: bool = True) -> list[Candidate]:
     """Places near a point. A stay of several days gets a wider mix (beach, history, temples, museums) and a
-    longer list, so a later day isn't left with nothing new to see."""
+    longer list, so a later day isn't left with nothing new to see. food_too=False skips the cafes and restaurants
+    every search otherwise adds, for a search that only wants one kind of place."""
     days = max(1, min(7, int(days or 1)))
     if days > 1:
         interests = list(dict.fromkeys(list(interests) + list(WIDE_INTERESTS)))
-    query, _ = _query(lat, lon, radius, interests, vegetarian)
+    query, _ = _query(lat, lon, radius, interests, vegetarian, food_too)
     key = f"{lat:.3f},{lon:.3f}|{days > 1}|{query}"
     cached = _CACHE.get(key)
     if cached and time.time() - cached[0] < CACHE_SECONDS:
@@ -211,7 +215,7 @@ async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: b
             # Overpass is often at capacity: fall back to Nominatim's search, a few polite calls, stopping in
             # time to hand back what it found rather than being cut off with nothing
             elements = await _fetch_nominatim(lat, lon, radius, interests, vegetarian, http, wide=days > 1,
-                                              until=began + timeout - 1.5)
+                                              until=began + timeout - 1.5, food_too=food_too)
         _CACHE[key] = (time.time(), elements)
     centre = (lat, lon)
     best: dict[str, tuple[float, Candidate]] = {}
@@ -271,12 +275,15 @@ async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 
 
 
 async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[str], vegetarian: bool,
-                           http: httpx.AsyncClient, wide: bool = False, until: float | None = None) -> list[dict]:
+                           http: httpx.AsyncClient, wide: bool = False, until: float | None = None,
+                           food_too: bool = True) -> list[dict]:
     """Search a box around the point for each kind of place, one call a second as Nominatim asks.
     Rows come back shaped like Overpass elements, so the rest of the tool reads them the same way."""
     # what they asked for first, then food; the vegetarian check happens later on the tags
-    terms = [NOMINATIM_TERMS[i] for i in interests if i in NOMINATIM_TERMS][:5 if wide else 2] or ["[leisure=park]", "[tourism=museum]"]
-    terms = list(dict.fromkeys(terms + ["[amenity=restaurant]", "[amenity=cafe]"]))[:7 if wide else 4]
+    # a search with no food padding has room for more of the kinds asked for
+    terms = [NOMINATIM_TERMS[i] for i in interests if i in NOMINATIM_TERMS][:5 if wide else 2 if food_too else 4] \
+        or ["[leisure=park]", "[tourism=museum]"]
+    terms = list(dict.fromkeys(terms + (["[amenity=restaurant]", "[amenity=cafe]"] if food_too else [])))[:7 if wide else 4]
     d_lat, d_lon = radius / 111_000, radius / (111_000 * max(0.2, abs(math.cos(math.radians(lat)))))
     box = f"{lon - d_lon},{lat + d_lat},{lon + d_lon},{lat - d_lat}"
     out: list[dict] = []
@@ -289,7 +296,7 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
         try:
             r = await http.get(NOMINATIM, headers={"User-Agent": USER_AGENT}, timeout=wait, params={
                 "q": term, "format": "jsonv2", "limit": 30, "bounded": 1, "viewbox": box,
-                "extratags": 1, "addressdetails": 1})
+                "extratags": 1, "addressdetails": 1, "namedetails": 1, "accept-language": "en"})
             r.raise_for_status()
             rows = valid_rows(NominatimRow, r.json(), "nominatim")
         except Exception:
@@ -297,7 +304,11 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
         for row in rows:
             tags = {k: v for k, v in (row.get("extratags") or {}).items() if isinstance(v, str)}
             tags[row.get("category", "amenity")] = row.get("type", "")
-            tags["name"] = row.get("name") or ""
+            # with accept-language=en, "name" is the English one where it exists; namedetails keeps the local
+            # name and the English one apart, so the plan can show both
+            details = {k: v for k, v in (row.get("namedetails") or {}).items() if isinstance(v, str)}
+            tags.update(details)
+            tags["name"] = details.get("name") or row.get("name") or ""
             addr = row.get("address") or {}
             tags.setdefault("addr:suburb", addr.get("suburb") or addr.get("neighbourhood") or "")
             out.append({"type": row.get("osm_type", "node"), "id": row.get("osm_id"),

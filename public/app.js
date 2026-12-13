@@ -6,7 +6,8 @@
   const INTERESTS = ["food", "music", "walks", "art", "books", "movies", "theatre", "games", "history"];
   const CONSTRAINTS = [["vegetarian", "Vegetarian"], ["vegan", "Vegan"], ["avoid crowded places", "Avoid crowds"], ["indoor only", "Indoors"], ["step-free", "Step-free"]];
   let config = { examples: [], loader: ["Planning"], occasions: [], quick_edits: [] };
-  let controller = null, busy = false;
+  let controller = null, busy = false, reqId = 0;
+  const WAIT_NOTE = "Still working on your last question. You can send this once it's done.";
   let history = [];          // [{role, text}], newest last
   // one id per conversation: the server keeps this conversation's memory under it, and nobody else's
   const SESSION_KEY = "saunter.session";
@@ -114,6 +115,8 @@
     $("moreToggle").setAttribute("aria-expanded", "false"); $("more").hidden = true;
   }
 
+  // One question at a time: Send stays off until the running answer is done or has failed.
+  function setBusy(on) { busy = on; $("go").disabled = on; form.setAttribute("aria-busy", String(on)); if (!on && $("formNote").textContent === WAIT_NOTE) note(""); }
   function note(msg) { const n = $("formNote"); n.textContent = msg; n.hidden = !msg; }
 
   function readForm() {
@@ -133,6 +136,7 @@
 
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
+    if (busy) { note(WAIT_NOTE); return; }   // keep what they typed for when the answer lands
     const body = readForm();
     if (!canSend(body)) { note("Tell me a little about your day first, or tap a mood or an example."); text.focus(); return; }
     note("");
@@ -143,6 +147,7 @@
 
   $("newChat").addEventListener("click", () => {
     if (controller) controller.abort();
+    reqId++; setBusy(false);   // a fresh chat may start at once; the old request can't unlock the new one
     history = []; previous = null; firstAsk = ""; sessionId = makeSession(); renderSaved(); thread.replaceChildren($("hello") || hello); app.dataset.state = "empty"; $("newChat").hidden = true;
     text.placeholder = "Bangalore, Saturday, 4 hours, ₹2000. Tired but want something fun."; text.focus();
   });
@@ -568,8 +573,9 @@
 
   // ---------- request ----------
   async function send(fields, shown) {
-    if (busy && controller) controller.abort();
-    controller = new AbortController(); busy = true; note("");
+    if (busy) { note(WAIT_NOTE); return; }
+    const mine = ++reqId;
+    controller = new AbortController(); setBusy(true); note("");
     const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-6), avoid: loadAvoid(), session_id: sessionId };
     history.push({ role: "user", text: (fields.text || shown || "").slice(0, 400) });
     const t = newTurn(shown || fields.text);
@@ -595,7 +601,7 @@
       if (err.name === "AbortError") { t.stop(); t.turn.remove(); return; }
       t.turn.insertBefore(el("p", { class: "say error", text: /fetch|network/i.test(err.message) ? "I couldn't reach the planner. Check your connection and try again." : err.message }), t.trace);
     } finally {
-      t.stop(); busy = false;
+      t.stop(); if (mine === reqId) setBusy(false);
       if (t.leads) t.turn.append(t.leads);
       scrollDown();
     }

@@ -24,6 +24,7 @@ from app import prompts
 from app.agents import planner as planner_agent
 from app.agents import writer as writer_agent
 from app.contracts import Candidate, JourneyInfo, PickOut, Plan, PlanRequest, Preferences
+from app.core import budget as budget_tool
 from app.core.config import Settings
 from app.core.llm import LLMClient, LLMError
 from app.contracts.tool_io import ResearchOut, WebPlacesOut
@@ -141,6 +142,15 @@ def _today(req: PlanRequest) -> tuple[date, datetime]:
     offset = KNOWN_CITIES.get(name, {}).get("utc_offset", 5.5)
     now = datetime.now(timezone.utc) + timedelta(hours=offset)
     return now.date(), now
+
+
+async def _safe_geocode(name: str, http: httpx.AsyncClient) -> dict | None:
+    """A map lookup that never stops the plan: a failure is no result, and the step after it falls back."""
+    try:
+        return await geo.geocode(name, http)
+    except Exception:
+        logger.warning("map lookup failed for %r", name, exc_info=True)
+        return None
 
 
 async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
@@ -266,18 +276,34 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     t0 = time.perf_counter()
     loc = None
     start = None
+    map_busy = False
     centre = KNOWN_CITIES.get(city)
-    if centre is not None:
+    area = prefs.area if prefs.area and prefs.area.strip().lower() != city.strip().lower() else ""
+    if area:
+        # The first layer read a neighbourhood inside a city ("HSR Layout" in Bangalore): search around it, and
+        # keep the city centre if the map cannot place it in that city.
+        try:
+            inside = await geo.geocode(f"{area}, {city}", http)
+        except Exception:
+            inside = None
+        hub = centre or (await _safe_geocode(city, http))
+        if inside and hub and geo.haversine_km((hub["lat"], hub["lon"]), (inside["lat"], inside["lon"])) <= 60:
+            loc = {"lat": inside["lat"], "lon": inside["lon"]}
+        elif hub:
+            loc = {"lat": hub["lat"], "lon": hub["lon"]}
+            prefs.assumptions.append(f"I couldn't place {area} on the map, so I searched around {city} centre.")
+    if loc is None and centre is not None:
         loc = {"lat": centre["lat"], "lon": centre["lon"]}
-    else:
-        # A shared position names the city you are in. Look the name up inside it first, so a neighbourhood
-        # such as "HSR" lands in Bangalore and not in a town of the same name somewhere else.
+    elif loc is None:
+        # Read without the model: a shared position names the city you are in, so look the name up inside it
+        # first and a neighbourhood such as "HSR" lands in Bangalore, not in a town of the same name elsewhere.
+        # The model says this itself (the "area" it reads), so its reading is never second-guessed here. A city
+        # abroad or a trip away is never a neighbourhood of where you are ("Bangkok, Bangalore" once matched a
+        # street in Bangalore).
         near = geo.nearest_city(req.lat, req.lon, 80) if req.lat is not None and req.lon is not None else None
-        if near and near != city:
-            try:
-                inside = await geo.geocode(f"{city}, {near}", http)
-            except Exception:
-                inside = None
+        abroad = city in geo.TRAVEL_HUBS or bool(prefs.country) or prefs.plan_type == "trip_away"
+        if near and near != city and not abroad and how != "model":
+            inside = await _safe_geocode(f"{city}, {near}", http)
             hub = KNOWN_CITIES[near]
             if inside and geo.haversine_km((hub["lat"], hub["lon"]), (inside["lat"], inside["lon"])) <= 60:
                 prefs.area = prefs.area or city
@@ -290,6 +316,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                         geo_task.cancel()
                     geo_task = asyncio.create_task(geo.geocode(city, http))
                 loc = await geo_task
+            except geo.MapBusy:
+                map_busy = True
+                loc = None
             except Exception:
                 loc = None
         geo_task = None
@@ -302,6 +331,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             loc = {"lat": req.lat, "lon": req.lon}
     if geo_task:
         geo_task.cancel()
+    if loc is None and map_busy:
+        # the map services refused us (too many lookups), so the place may be fine: say so, don't ask which city
+        yield step("locate", f"Finding {city} on the map", "failed", "The map services are busy right now.", _ms(t0),
+                   "geocodeCity")
+        yield {"type": "reply", "kind": "help", "text": f"I couldn't look up {city} just now because the map services are busy. "
+                                        "Please try again in a minute."}
+        yield {"type": "done", "stats": _stats(started, llm)}
+        return
     if loc is None:
         yield step("locate", f"Finding {city} on the map", "failed", f"Could not find {city}.", _ms(t0), "geocodeCity")
         yield {"type": "clarify", "questions": [{"id": "city", "text": f"I couldn't find {city}. Which city did you mean?",
@@ -716,6 +753,10 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         else:
             candidates += web
     candidates = planning.drop_avoided(candidates, req.avoid)   # places marked "not for me" never come back
+    # what is already planned stays offered: the stops on screen and every day of the saved trip
+    planned = set(req.previous.stop_ids) | {n.lower() for d in req.previous.days for n in d} if req.previous else set()
+    planned |= {str(n).lower() for d in ((trip or {}).get("days") or []) for n in (d.get("stops") or [])}
+    candidates = usable_places(candidates, prefs, long_stay, keep=planned)
     by_id = {c.id: c for c in candidates}
     on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
     change = (route.edit or req.text) if is_edit else ""
@@ -820,23 +861,29 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     else:
         yield step("coverage", "Checking nothing is missing", "done", "Every interest has a place", None,
                    "checkCoverage")
+    # how much time and effort this request gets: the router's complexity reading, checked against the request
+    budget = budget_tool.for_level(budget_tool.classify(prefs, said=prefs.complexity, is_edit=is_edit,
+                                                        long_stay=long_stay), settings)
+    logger.info("complexity %s: planner %gs, %d tools, %d redrafts, effort %s", budget.level, budget.planner_s,
+                budget.max_tools, budget.retries, budget.effort or "as set")
     kit = explore.Kit(http=http, city=city, lat=loc["lat"], lon=loc["lon"], currency=prefs.currency,
                       firecrawl_key=settings.firecrawl_api_key,
                       # a trip may also search what each city is famous to eat, buy and do (findLocalSpecials)
-                      searches_left=settings.web_searches_per_plan if missing or (long_stay and trip_away) else 0,
+                      searches_left=budget.searches if missing or (long_stay and trip_away) else 0,
                       results=settings.web_results_per_search, adds_left=settings.add_places_per_plan,
                       nearby_km=settings.nearby_max_km, timeout=min(8.0, settings.events_timeout_s),
+                      search_timeout=settings.web_search_timeout_s,
                       centres=dict(centres))
     kit.seen_urls |= {pg["url"] for pg in trip_pages if pg.get("url")}
     if llm is not None:
-        deadline = min(started + settings.total_seconds - settings.writer_seconds,
-                       time.perf_counter() + settings.planner_seconds)
+        deadline = min(started + budget.total_s - budget.writer_s, time.perf_counter() + budget.planner_s)
         async for item in planner_agent.run(llm, prefs, candidates, wx, city, persona=persona, change=change,
                                             on_screen=on_screen, options=want, max_steps=settings.planner_max_steps,
-                                            max_tools=settings.planner_max_tools, retries=settings.planner_retries, deadline=deadline,
+                                            max_tools=budget.max_tools, retries=budget.retries, deadline=deadline,
+                                            effort=budget.effort,
                                             max_tokens=(min(6000, settings.compose_max_tokens + 450 * (prefs.days - 1))
                                                         if long_stay else settings.compose_max_tokens),
-                                            kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up,
+                                            kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up, words=req.text,
                                             store=None if new_trip else store,
                                             keep=_kept_days(follow_up, trip) if remembered else None,
                                             changed=_named_days(follow_up, trip) if remembered else None,
@@ -1020,11 +1067,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     saving = asyncio.create_task(_remember_plan(store, req.text, plan, prefs, total, sent_prefs))
 
     # 5. the writer agent (generateFinalPlan): explains the checked plan, streamed onto the page
-    left = started + settings.total_seconds - time.perf_counter()
-    if llm is not None and plan.composed_by == "model" and plan.stops and settings.writer_seconds > 0 \
-            and left > settings.writer_seconds / 2:
+    left = started + budget.total_s - time.perf_counter()
+    if llm is not None and plan.composed_by == "model" and plan.stops and budget.writer_s > 0 \
+            and left > budget.writer_s / 2:
         async for item in writer_agent.run(llm, prefs, plan, wx, req.text, deadline=time.perf_counter() + min(
-                left, settings.writer_seconds), max_tokens=settings.writer_max_tokens,
+                left, budget.writer_s), max_tokens=settings.writer_max_tokens,
                 notes="\n\n".join(x for x in (research_text, remembered, "" if new_trip else _recent(req.history)) if x),
                 max_tools=settings.writer_max_tools):
             if isinstance(item, tuple):
@@ -1126,6 +1173,20 @@ def _by_names(names: list[str], candidates: list[Candidate]) -> list[Candidate]:
     for c in candidates:
         by_title.setdefault(c.name.strip().lower(), c)
     return [by_title[n.strip().lower()] for n in names if n.strip().lower() in by_title]
+
+
+def usable_places(candidates: list[Candidate], prefs: Preferences, long_stay: bool,
+                  keep: set[str] | None = None) -> list[Candidate]:
+    """The places the checker could accept. A crowded market on a quiet day out, or a bookshop that shuts before
+    the evening starts, can only fail the check, and in the logs each such pick cost a full model redraft (and a
+    fall back to rules after three). Places already planned (by id or name) stay, and when the filter would leave too
+    little to plan with the list is kept as it was, so the checker can say what is missing."""
+    keep = keep or set()
+    wd = planning.weekday(prefs)
+    window = None if long_stay else planning.plan_window(prefs)
+    kept = [c for c in candidates
+            if c.id in keep or c.name.lower() in keep or not planning.ruled_out(c, prefs, wd, window)]
+    return kept if len(kept) >= min(4, len(candidates)) else candidates
 
 
 _HARD = {"closed", "unknown_place", "duplicate", "not_veg", "not_step_free", "adults_only"}

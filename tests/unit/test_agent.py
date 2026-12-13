@@ -55,7 +55,11 @@ def test_checker_sends_problems_back_and_model_fixes(settings, world):
     plan = final_plan(events)["plan"]
     assert [s["candidate_id"] for s in plan["stops"]] == ["osm-n1", "osm-n7", "osm-w5"]
     assert any(e["type"] == "step" and e["id"] == "check0" and e["status"] == "failed" for e in events)
-    assert "not vegetarian" in fake.planner_seen[-1] and "crowded" in fake.planner_seen[-1]
+    # the crowded mall and the meat place are never offered on a vegetarian, crowd-free day, so a pick of them
+    # is sent back as a place the tools did not find, and the model fixes it
+    assert "no stops from the list" in fake.planner_seen[-1]
+    first_context = fake.planner_seen[0]
+    assert "osm-n6" not in first_context and "osm-n4" not in first_context
 
 
 def test_model_down_falls_back_to_rules(settings, world):

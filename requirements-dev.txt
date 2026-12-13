@@ -2,3 +2,4 @@
 pytest>=8
 uvicorn>=0.30
 fakeredis>=2.20
+pyright>=1.1.380

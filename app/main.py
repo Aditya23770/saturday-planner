@@ -1,5 +1,6 @@
 """HTTP layer: one streaming endpoint for plans, a health check, and the page itself."""
 
+import asyncio
 import json
 import logging
 import os
@@ -182,6 +183,32 @@ async def recheck_plan(req: RecheckRequest, request: Request):
         return await recheck.recheck(req, http, date.today())
 
 
+# seconds of silence on the stream before a small "ping" line goes out (a long model call sends nothing)
+KEEPALIVE_SECONDS = max(2.0, float(os.getenv("KEEPALIVE_SECONDS", "10") or 10))
+
+
+async def _keep_alive(events, every: float):
+    """Pass events through as they come; yield None after each `every` seconds with nothing new.
+    The next event is waited on as a task, so a ping never cancels the work in progress."""
+    it = events.__aiter__()
+    nxt = asyncio.ensure_future(it.__anext__())
+    try:
+        while True:
+            done, _ = await asyncio.wait({nxt}, timeout=every)
+            if not done:
+                yield None
+                continue
+            try:
+                event = nxt.result()
+            except StopAsyncIteration:
+                return
+            yield event
+            nxt = asyncio.ensure_future(it.__anext__())
+    finally:
+        if not nxt.done():
+            nxt.cancel()
+
+
 @app.post("/api/plan")
 async def plan(req: PlanRequest, request: Request):
     settings = load_settings()
@@ -196,7 +223,10 @@ async def plan(req: PlanRequest, request: Request):
                         settings.llm_timeout, models=settings.layer_models, retries=settings.layer_retries,
                         efforts=settings.layer_efforts, reasoning_tokens=settings.layer_reasoning_tokens) if settings.llm_ready else None
         try:
-            async for event in agent.run(req, settings, http, llm, _examples()):
+            async for event in _keep_alive(agent.run(req, settings, http, llm, _examples()), KEEPALIVE_SECONDS):
+                if event is None:   # nothing new for a while: a small line, so the connection doesn't drop
+                    yield '{"type":"ping"}\n'
+                    continue
                 try:
                     check_event(event)
                 except ValidationError as exc:   # a broken event is a bug: log it loudly, still send it
