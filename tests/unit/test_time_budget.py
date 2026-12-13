@@ -62,3 +62,42 @@ def test_unsure_budget_is_read_and_defaults_by_place():
     assert default_budget(abroad) > default_budget(home) > 0
     outing = Preferences(city="Bangalore", people=3, currency="INR")
     assert default_budget(outing) == 6000
+
+
+def test_long_stay_uses_the_planners_days_and_does_not_pad():
+    from datetime import date, timedelta
+    from app.contracts import Candidate, Preferences
+    from app.orchestrator import agent
+    from app.tools import planning
+    cands = [Candidate(id=f"p{i}", name=f"Place {i}", kind="food" if i % 2 else "activity",
+                       category="restaurant" if i % 2 else "museum", lat=3.14 + i / 1000, lon=101.69, cost_pp=200)
+             for i in range(30)]
+    by_id = {c.id: c for c in cands}
+    prefs = Preferences(city="Kuala Lumpur", budget=5000, currency="INR", hours=8, start_time="10:00",
+                        days=7, trip="city", interests=["food", "history"], date="2027-02-06")
+    first = planning.finish(planning.schedule([(by_id["p0"], 90, ""), (by_id["p1"], 60, "")], prefs, "Kuala Lumpur"), {})
+    first.composed_by = "model"
+    days = [date(2027, 2, 6) + timedelta(days=i) for i in range(7)]
+    model_days = [{"title": "Day 2", "stops": [{"id": "p2", "minutes": 120}, {"id": "p3", "minutes": 60}]},
+                  {"title": "Day 3", "stops": [{"id": "p4", "minutes": 120}, {"id": "p5", "minutes": 60}]}]
+    extra = agent._more_days(first, prefs, cands, by_id, {}, days, "Kuala Lumpur", {"lat": 3.14, "lon": 101.69},
+                             model_days=model_days)
+    assert [s.candidate_id for s in extra[0].stops] == ["p2", "p3"]
+    assert len(extra) == 2          # the planner said 3 days fit; the rules don't pad to 7
+    first.extra_days = extra
+    lines = agent._trip_overview(first, prefs.model_copy(update={"assumptions": ["You gave a month, not dates"]}), days, {})
+    assert lines[0].startswith("Your 3 days: Sat 6 Feb to Mon 8 Feb")
+    assert "fit well in 3" in lines[1] and "Place 2" in lines[2]
+    assert agent.places_radius(3500, 1) == 3500 and agent.places_radius(3500, 7) == 14000
+
+
+def test_priced_activities_become_places():
+    from app.contracts.tool_io import ResearchOut
+    from app.tools import research
+    notes = ResearchOut(prices=[
+        {"label": "Genting SkyWorlds theme park ticket", "amount": 166, "currency": "MYR", "per": "ticket",
+         "url": "https://example.com/a", "amount_inr": 3676},
+        {"label": "Budget hotel (Leo Express)", "amount": 11, "currency": "USD", "per": "night",
+         "url": "https://example.com/b", "amount_inr": 1016}])
+    out = research.activity_candidates(notes, "INR", set())
+    assert len(out) == 1 and "adventure" in out[0].tags and out[0].duration_min == 240

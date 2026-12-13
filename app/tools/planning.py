@@ -482,7 +482,7 @@ def options_of(data: dict | None) -> list[dict]:
         return []
     opts = data.get("options")
     if isinstance(opts, list):
-        return [o for o in opts if isinstance(o, dict)][:3]
+        return [o for o in opts if isinstance(o, dict)][:7]
     return [data] if "stops" in data else []
 
 
@@ -503,7 +503,7 @@ def picks_from_model(data: dict, by_id: dict[str, Candidate]) -> tuple[list[tupl
         except (TypeError, ValueError):
             minutes = c.duration_min
         floor = max(MIN_STOP, MIN_MINUTES.get(c.category, 0))   # a film is never squeezed into an hour
-        picks.append((c, max(floor, min(minutes, 180)), _clean(str(row.get("why", "")))))
+        picks.append((c, max(floor, min(minutes, 300)), _clean(str(row.get("why", "")))))
     return picks, unknown
 
 
