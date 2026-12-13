@@ -34,7 +34,7 @@ def gaps(prefs: Preferences, candidates: list[Candidate]) -> list[str]:
         if interest and not _has(candidates, interest, cats):
             out.append(f"must-have \"{must}\" (interest {interest}): no matching place found")
     for interest in prefs.interests:
-        if interest in ("food", "kids"):
+        if interest in ("food", "kids") or interest in prefs.inferred:
             continue
         if not _has(candidates, interest, None) and not any(interest in g for g in out):
             out.append(f"interest \"{interest}\": no matching place found")

@@ -78,6 +78,7 @@ class Preferences(BaseModel):
     moods: list[str] = Field(default_factory=list)   # ids from app/data/moods.json: "sunrise_views", "slow_reset"
     start_given: bool = False    # the person chose the start time, so it is never moved for a sunrise
     end_by: str = ""             # HH:MM they must be done by ("back by noon"), when they said one
+    inferred: list[str] = Field(default_factory=list)  # interests only the model read in, not words they used
     must_include: list[str] = Field(default_factory=list)  # concrete things they asked for: "a movie", "evening aarti"
     sun_event: str = ""          # "sunrise" or "sunset" when they want to catch one
     origin: str = ""             # the home city they travel from, for a trip away ("from Delhi")

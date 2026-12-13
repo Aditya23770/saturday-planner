@@ -77,3 +77,21 @@ def test_an_extra_interest_the_budget_cannot_cover_is_only_a_warning():
     issues = planning.validate(plan, p, {x.id: x for x in (cinema, park, pub)}, {})
     missing = [i for i in issues if i.code == "missing_interest"]
     assert missing and missing[0].severity == "warning"
+
+
+def test_an_interest_only_the_model_read_in_never_blocks_a_plan():
+    cinema, park = place("m", "PVR Forum", "activity", "cinema", cost=200), place("k", "Ripon Park", "activity", "park")
+    p = prefs(hours=4, interests=["kids", "movies"], inferred=["movies"])
+    plan = planning.schedule([(park, 60, ""), (place("c", "Cafe", "food", "cafe"), 60, "")], p, "Chennai")
+    issues = planning.validate(plan, p, {x.id: x for x in (cinema, park)}, {})
+    assert all(i.severity != "error" for i in issues if i.code == "missing_interest")
+
+
+def test_model_only_interests_are_marked_inferred():
+    from datetime import date
+    from app.contracts import PlanRequest
+    from app.tools import preferences as pref_tool
+    req = PlanRequest(text="A movie with friends in Bangalore on Saturday evening, ₹1500 for 3 of us, 4 hours")
+    got, _ = pref_tool.merge(req, pref_tool.rule_preferences(req), {"city": "Bangalore", "interests": ["movies", "music"]},
+                             date(2026, 12, 13))
+    assert "movies" in got.interests and got.inferred == ["music"]

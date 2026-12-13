@@ -191,7 +191,7 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
         options = [c for c in affordable if covers(c, interest)]
         if cats and options and not any(covers(c, interest) for c in used) and prefs.hours >= 3:
             fits = min(c.cost_pp for c in options) * people <= room
-            add("missing_interest", "error" if fits else "warning",
+            add("missing_interest", "error" if fits and interest not in prefs.inferred else "warning",
                 f"You asked for {interest}, and there are options for it nearby, but no stop covers it."
                 + ("" if fits else " Adding one would go over the budget."))
     food_stops = sum(1 for s in plan.stops if s.kind == "food")
@@ -291,11 +291,16 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
         prev = best
     # every interest the area can serve gets a stop: swap the weakest activity for the best match
     if prefs.hours >= 3:
-        for interest in prefs.interests:
+        from app.orchestrator.report import MUST_CHECK
+        asked = {MUST_CHECK[m][0] for m in prefs.must_include if m in MUST_CHECK}
+        # what they named as a must comes first, and may take most of the budget ("a movie" for three on 1500)
+        for interest in sorted(prefs.interests, key=lambda i: i not in asked):
             taken = {c.id for c, _, _ in picks}
             if not interest_categories(interest) or any(covers(c, interest) for c, _, _ in picks):
                 continue
-            fits = [c for c in pool if covers(c, interest) and c.id not in taken and c.cost_pp * people <= prefs.budget / 2]
+            cap = prefs.budget * (0.85 if interest in asked else 0.5)
+            fits = [c for c in pool if covers(c, interest) and c.id not in taken and c.cost_pp * people <= cap
+                    and (interest not in asked or serves_must(c, prefs))]
             def sole(k: int) -> bool:   # stop k is the only one serving some other interest
                 c = picks[k][0]
                 return any(covers(c, i) and not any(covers(o, i) for j, (o, _, _) in enumerate(picks) if j != k)

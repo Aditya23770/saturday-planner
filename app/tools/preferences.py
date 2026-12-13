@@ -645,6 +645,8 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if base and new_interests and re.search(r"\b(add|also|more)\b", req.text.lower()):
         interests = list(dict.fromkeys(b.interests + new_interests))
     interests = [i for i in interests if i][:8]
+    said = set(rules.interests) | set(canonical_interests([i.lower() for i in req.interests])) | set(b.interests)
+    inferred = [i for i in interests if i not in said]
     musts = list(dict.fromkeys(rules.must_include + strs(m.get("must_include"), 4, 60)
                                + (b.must_include if base else [])))[:4]
     sun_event = rules.sun_event or (m.get("sun_event") if m.get("sun_event") in ("sunrise", "sunset") else "") \
@@ -693,6 +695,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         energy=rules.energy if rules.energy != "medium" else (energy_model or (b.energy if base else "medium")),
         mood=req.mood or rules.mood or b.mood,
         interests=interests,
+        inferred=inferred,
         vegetarian=flag("vegetarian", ["vegetarian", "veg"]),
         vegan=flag("vegan", ["vegan"]),
         avoid_crowds=flag("avoid_crowds", CROWD_WORDS),

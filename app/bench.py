@@ -103,7 +103,8 @@ async def _full_case(case: dict, settings: Settings, layer: str, model: str, htt
                 if str(ev.get("id", "")).startswith("tool") and ev.get("status") == "done":
                     tools += 1
             elif kind == "clarify":
-                errors.append("asked a question instead of planning")
+                asked = "; ".join(str(q.get("text", ""))[:90] for q in ev.get("questions") or [])
+                errors.append(f"asked a question instead of planning: {asked}")
     except Exception as exc:
         errors.append(repr(exc)[:200])
     finally:
