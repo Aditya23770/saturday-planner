@@ -374,6 +374,135 @@ def month_only(low: str, today: date) -> date | None:
     return sat
 
 
+HOLIDAYS = [   # checked in this order, so "new year's eve" wins over "new year"
+    (r"\bnew\s*year'?s?\s*eve\b|\bnye\b", "New Year's Eve", 12, 31),
+    (r"\bchristmas\s*eve\b|\bxmas\s*eve\b", "Christmas Eve", 12, 24),
+    (r"\bchristmas\b|\bxmas\b", "Christmas", 12, 25),
+    (r"\bnew\s*year'?s?(\s*day)?\b", "New Year's Day", 1, 1),
+    (r"\brepublic\s*day\b", "Republic Day", 1, 26),
+    (r"\bvalentine'?s?(\s*day)?\b", "Valentine's Day", 2, 14),
+    (r"\bindependence\s*day\b", "Independence Day", 8, 15),
+    (r"\bgandhi\s*jayanti\b", "Gandhi Jayanti", 10, 2),
+    (r"\bhalloween\b", "Halloween", 10, 31),
+]
+
+
+def holiday_of(text: str, today: date) -> tuple[str, date] | None:
+    """A holiday named instead of a date ("for New Year's Eve", "over Christmas"): its next date."""
+    low = (text or "").lower()
+    for rx, name, month, day in HOLIDAYS:
+        if re.search(rx, low):
+            found = date(today.year, month, day)
+            return name, found if found >= today else date(today.year + 1, month, day)
+    return None
+
+
+_MON = r"\b(" + "|".join(sorted(FULL_MONTHS + MONTHS + ["sept"], key=len, reverse=True)) + r")\b"
+_D = r"(\d{1,2})(?:st|nd|rd|th)?"
+_TO = r"\s*(?:to|till|until|and|through|-|–)\s*"
+_N = r"(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)"
+
+
+def _on_or_after(day: date, today: date) -> date:
+    """A date this year, or next year once it has passed."""
+    return day if day >= today else day.replace(year=day.year + 1)
+
+
+def date_span(text: str, today: date) -> tuple[date, date] | None:
+    """An explicit stretch of dates, however far ahead: "16th to 18th January", "between 5 and 8 Feb",
+    "Jan 16-18", "30 Dec to 2 Jan", "Dec 30 to Jan 1", "16/1 to 18/1". Returns its first and last day."""
+    low = (text or "").lower()
+    pats = [
+        (_D + r"\s+" + _MON + _TO + _D + r"\s+" + _MON, (1, 2, 3, 4)),   # 30 dec to 2 jan
+        (_MON + r"\s+" + _D + _TO + _MON + r"\s+" + _D, (2, 1, 4, 3)),   # dec 30 to jan 1
+        (_D + _TO + _D + r"\s+(?:of\s+)?" + _MON, (1, 3, 2, 3)),          # 16th to 18th january
+        (_MON + r"\s+" + _D + _TO + _D + r"\b", (2, 1, 3, 1)),           # jan 16-18
+        (r"\b(\d{1,2})/(\d{1,2})" + _TO + r"(\d{1,2})/(\d{1,2})\b", None),  # 16/1 to 18/1
+    ]
+    for rx, order in pats:
+        m = re.search(rx, low)
+        if not m:
+            continue
+        try:
+            if order is None:
+                a = date(today.year, int(m.group(2)), int(m.group(1)))
+                b = date(today.year, int(m.group(4)), int(m.group(3)))
+            else:
+                g = m.groups()
+                d1, m1, d2, m2 = (g[i - 1] for i in order)
+                a = date(today.year, MONTHS.index(m1[:3]) + 1, int(d1))
+                b = date(today.year, MONTHS.index(m2[:3]) + 1, int(d2))
+        except ValueError:
+            continue
+        a = _on_or_after(a, today)
+        b = b.replace(year=a.year)
+        if b < a:
+            b = b.replace(year=a.year + 1)
+        if 0 < (b - a).days <= 30:
+            return a, b
+    return None
+
+
+def numeric_date(text: str, today: date) -> date | None:
+    """31/12, 31/12/2026, 31.12.2026, 31-12-2026. Day first, as written in India; month first only when the
+    first number can't be a month (12/31). A dot or dash counts only with a year, so "2-3 days" and "10.30"
+    are never dates."""
+    low = (text or "").lower()
+    m = (re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b(?!\s*(?:days?|hours?|hrs?|km|of|open|support))", low)
+         or re.search(r"\b(\d{1,2})[.-](\d{1,2})[.-](\d{4})\b", low))
+    if m and m.group(0) == "24/7":
+        return None
+    if not m:
+        return None
+    a, b = int(m.group(1)), int(m.group(2))
+    year = int(m.group(3)) if m.group(3) else None
+    if year and year < 100:
+        year += 2000
+    day, month = (a, b) if b <= 12 else (b, a)
+    try:
+        found = date(year or today.year, month, day)
+    except ValueError:
+        return None
+    return found if year else _on_or_after(found, today)
+
+
+def relative_date(text: str, today: date) -> date | None:
+    """"in 10 days", "after two weeks", "3 days from now", "next month", "in a week"."""
+    low = (text or "").lower()
+    m = (re.search(r"\b(?:in|after)\s+(?:about\s+)?" + _N + r"\s+(days?|weeks?)\b", low)
+         or re.search(r"\b" + _N + r"\s+(days?|weeks?)\s+(?:from now|later|from today)\b", low))
+    if m:
+        n = _COUNT.get(m.group(1)) or (1 if m.group(1) in ("a", "an") else int(m.group(1)))
+        return today + timedelta(days=n * (7 if m.group(2).startswith("week") else 1))
+    if re.search(r"\bnext month\b", low):
+        first = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+        return first + timedelta(days=(5 - first.weekday()) % 7)
+    return None
+
+
+def month_part(text: str, today: date) -> date | None:
+    """A part of a month: "early March", "first week of Feb", "mid Jan", "end of January", "last week of Dec".
+    The trip starts on a Saturday in that part, the same way a bare month does."""
+    low = (text or "").lower()
+    m = re.search(r"\b(early|beginning of|start of|first week of|1st week of|mid|middle of|second week of|2nd week of"
+                  r"|third week of|3rd week of|late|end of|last week of|fourth week of|4th week of)\s+(?:the\s+)?"
+                  + _MON, low)
+    if not m:
+        return None
+    part, month = m.group(1), MONTHS.index(m.group(2)[:3]) + 1
+    year = today.year if month >= today.month else today.year + 1
+    start_day = (1 if part in ("early", "beginning of", "start of", "first week of", "1st week of") else
+                 8 if part in ("second week of", "2nd week of") else
+                 13 if part in ("mid", "middle of") else
+                 15 if part in ("third week of", "3rd week of") else 22)
+    if part in ("late", "end of", "last week of"):
+        nxt = date(year + (month == 12), month % 12 + 1, 1)
+        start_day = (nxt - timedelta(days=7)).day   # the last seven days of the month
+    first = date(year, month, start_day)
+    sat = first + timedelta(days=(5 - first.weekday()) % 7)
+    return sat if sat >= today else today + timedelta(days=(5 - today.weekday()) % 7)
+
+
 def parse_day(text: str, today: date) -> date | None:
     """Reads "today", "tonight", "tomorrow", a weekday, "this weekend" or a date like "20 Dec". None if absent."""
     low = (text or "").lower()
@@ -385,8 +514,14 @@ def parse_day(text: str, today: date) -> date | None:
             return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         except ValueError:
             return None
-    m = (re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(" + "|".join(MONTHS) + r")[a-z]*", low)
-         or re.search(r"\b(" + "|".join(MONTHS) + r")[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?\b", low))
+    span = date_span(low, today)
+    if span:
+        return span[0]
+    numeric = numeric_date(low, today)
+    if numeric:
+        return numeric
+    m = (re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MON, low)
+         or re.search(_MON + r"\s+(\d{1,2})(?:st|nd|rd|th)?\b", low))
     if m:
         a, b = m.group(1), m.group(2)
         day_num, mon = (int(a), b) if a.isdigit() else (int(b), a)
@@ -395,6 +530,15 @@ def parse_day(text: str, today: date) -> date | None:
             return found if found >= today else date(today.year + 1, found.month, found.day)
         except ValueError:
             return None
+    holiday = holiday_of(low, today)
+    if holiday:
+        return holiday[1]
+    part = month_part(low, today)
+    if part:
+        return part
+    later = relative_date(low, today)
+    if later:
+        return later
     month = month_only(low, today)
     if month:
         return month
@@ -805,6 +949,11 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         consecutive = all((b2 - a2).days == 1 for a2, b2 in zip(span, span[1:]))
         if consecutive and (stay_days >= 2 or re.search(r"\b(trip|getaway|stay|away|both days)\b", req.text.lower())):
             span = []   # both days are part of the trip, so they are planned, not compared
+    holiday = holiday_of(req.text, today) or (holiday_of(request, today) if request else None)
+    if holiday and plan_day == holiday[1] and not span and stay_days >= 3 and not (answers.get("day") or req.day):
+        plan_day = holiday[1] - timedelta(days=1)   # the holiday sits inside the trip, not on its first morning
+        notes.append(f"You asked for {holiday[0]}, so the trip starts {plan_day.strftime('%a %d %b')} "
+                     f"and {holiday[0]} falls on day 2.")
     assumed_day = plan_day is None
     if plan_day is None or plan_day < today:
         plan_day = today + timedelta(days=(5 - today.weekday()) % 7)
@@ -857,8 +1006,11 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     del day_text
 
     from app.tools import moods as mood_tool
+    model_days_said = " to ".join(str(m.get(k)) for k in ("day", "day_end") if isinstance(m.get(k), str))
+    written_span = date_span(req.text, today) or date_span(model_days_said, today)
     days = (parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None)
-            or (parse_days(request) if request else None))
+            or (parse_days(request) if request else None)
+            or ((written_span[1] - written_span[0]).days + 1 if written_span else None))
     asked_days = parse_days(req.text, cap=False) or 0
     if asked_days > MAX_DAYS:
         notes.append(f"I plan up to {MAX_DAYS} days at a time, so this covers the first {MAX_DAYS}.")

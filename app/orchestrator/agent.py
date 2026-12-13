@@ -46,6 +46,8 @@ from app.tools.preferences import (
 _log = logging.getLogger("saunter.trace")
 
 
+
+
 def step(sid: str, label: str, status: str, detail: str = "", ms: int | None = None, tool: str = "") -> dict:
     event = {"type": "step", "id": sid, "label": label, "status": status, "detail": detail, "tool": tool}
     if ms is not None:
@@ -154,6 +156,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         return
 
     is_edit = route.intent == "edit" and bool(req.previous and req.previous.stop_ids)
+    follow_up = ""
+    if is_edit and prefs.days >= 2:
+        # a follow-up on a trip of several days ("I asked for 3 days", "make day 2 calmer") brings back the
+        # whole trip with the change made, never one loose day that drops the rest
+        follow_up, is_edit = (route.edit or req.text).strip()[:200], False
     detail = ("Read with the model" if how == "model" else
               "Read with rules (model not configured)" if llm is None else "Read with rules (model unavailable)")
     if is_edit:
@@ -609,7 +616,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                             max_tools=settings.planner_max_tools, retries=settings.planner_retries, deadline=deadline,
                                             max_tokens=(min(6000, settings.compose_max_tokens + 450 * (prefs.days - 1))
                                                         if long_stay else settings.compose_max_tokens),
-                                            kit=kit, report=report, days=prefs.days if long_stay else 1,
+                                            kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up,
                                             label="Changing the plan" if is_edit else "Planning with tools"):
             if isinstance(item, tuple):
                 result = item[1]
@@ -663,6 +670,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             prefs.assumptions.append(f"The places worth your time fill {1 + len(plan.extra_days)} days well, so the "
                                      f"other days are free to rest or wander; ask me for ideas for any of them.")
         plan.overview = _trip_overview(plan, prefs, stay_days, stay_forecasts)
+        if follow_up:
+            plan.overview.insert(0, f"Here's your whole {1 + len(plan.extra_days)}-day trip again, "
+                                    f"with your change worked in: \u201c{follow_up}\u201d.")
         if stay_days and (stay_days[0] - today).days > 15:
             prefs.assumptions.append("The forecast only reaches 16 days ahead, so check the weather closer to the trip.")
     elif not is_edit:
@@ -963,7 +973,10 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
     offset = KNOWN_CITIES.get(city, {}).get("utc_offset")
     model_days = list(model_days or [])
     # the planner may say the trip fits in fewer days; then the rules don't pad the rest with filler
-    last = 1 + len(model_days) if model_days and first.composed_by == "model" else len(days)
+    # Up to 4 days are always all planned; for 5 or more the planner may stop early, but not below 4 days
+    floor = len(days) if len(days) <= 4 else max(4, len(days) - 3)
+    last = max(floor, 1 + len(model_days)) if model_days and first.composed_by == "model" else len(days)
+    last = min(last, len(days))
     for i, d in enumerate(days[1:last], start=2):
         dp = prefs.model_copy(deep=True)
         dp.date, dp.day_label = d.isoformat(), d.strftime("%A %-d %b")
