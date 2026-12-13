@@ -174,3 +174,87 @@ def test_after_a_reload_a_follow_up_still_changes_the_same_trip(settings, world,
     events = _run(PlanRequest(text="make it cheaper", session_id=A), settings, world)
     plan = next(e for e in events if e["type"] == "plan")
     assert plan["days"] == 3 and plan["prefs"]["city"] == "Bangalore"
+
+
+def test_without_memory_the_browsers_days_reach_the_planner(settings, world):
+    # no Redis at all: the browser's copy of every day still tells the planner what to keep
+    good = {"title": "Cheaper", "summary": "s", "stops": [
+        {"id": "osm-n1", "minutes": 60, "why": "Park."}, {"id": "osm-n3", "minutes": 60, "why": "Cafe."}],
+        "tradeoffs": ["a"], "backup": "b"}
+    fake = FakeLLM(parse={"intent": "edit", "edit": "make day 2 calmer", "city": "Bangalore", "budget": 9000,
+                          "hours": 6, "days": 2}, replies=[good])
+    prev = {"stop_ids": ["osm-n1", "osm-n3"], "stop_names": ["Cubbon Park", "Green Leaf Cafe"],
+            "days": [["Cubbon Park", "Green Leaf Cafe"], ["Lalbagh", "Blossom Book House"]],
+            "prefs": {"city": "Bangalore", "budget": 9000, "hours": 6, "currency": "INR", "days": 2}}
+    _run(PlanRequest(text="make day 2 calmer", previous=prev), settings, world, fake)
+    asks = [m for m in fake.seen if "The trip on screen" in m]
+    assert asks and "Lalbagh" in asks[0] and "Keep every day the change doesn't name" in asks[0]
+
+
+def test_event_times_are_read_and_kept():
+    from app.contracts.models import Candidate, Preferences
+    from app.tools import planning
+    from app.tools.events import start_time
+    assert start_time("NYE Bash 2026, from 7:30 PM onwards") == "19:30"
+    assert start_time("Party 8pm till late") == "20:00"
+    assert start_time("Beach clean-up, 12 AM") == "00:00"
+    assert start_time("No time here") == ""
+    party = Candidate(id="evt-1", name="NYE party", kind="event", category="event", lat=11.93, lon=79.83,
+                      cost_pp=1500, duration_min=150, url="https://x.test/p", opens="19:30", best_time="night")
+    beach = Candidate(id="osm-b", name="Promenade", kind="activity", category="beach", lat=11.93, lon=79.835,
+                      duration_min=90)
+    lunch = Candidate(id="osm-f", name="Cafe", kind="food", category="cafe", lat=11.932, lon=79.833,
+                      duration_min=60)
+    prefs = Preferences(city="Pondicherry", start_time="12:00", hours=8, budget=5000, currency="INR")
+    plan = planning.schedule([(party, 150, "Party."), (beach, 90, "Sea."), (lunch, 60, "Food.")], prefs, "Pondicherry")
+    assert plan.stops[0].start == "12:00"            # the bug: the party in the early afternoon
+    timed = planning.time_specials(plan, prefs, "Pondicherry", {}, {c.id: c for c in (party, beach, lunch)}, {})
+    last = timed.stops[-1]
+    assert last.candidate_id == "evt-1" and last.start == "19:30" and "Starts at 19:30" in last.timing_note
+
+
+def test_an_interest_another_day_covers_is_covered_for_the_trip():
+    from app.contracts.models import Candidate, Preferences
+    from app.tools import planning
+    beach = Candidate(id="b", name="Beach", kind="activity", category="beach", lat=11.93, lon=79.83, duration_min=120)
+    cafe = Candidate(id="c", name="Cafe", kind="food", category="cafe", lat=11.931, lon=79.831, duration_min=60)
+    fort = Candidate(id="m", name="Old Fort", kind="activity", category="museum", lat=11.94, lon=79.83,
+                     duration_min=90, tags=["history"])
+    prefs = Preferences(city="Pondicherry", start_time="10:00", hours=6, budget=5000, currency="INR",
+                        interests=["beach", "history"], days=3)
+    pool = {c.id: c for c in (beach, cafe, fort)}
+    plan = planning.schedule([(beach, 120, "x"), (cafe, 60, "y")], prefs, "Pondicherry")
+    alone = [i.code for i in planning.validate(plan, prefs, pool, {}) if i.severity == "error"]
+    trip = [i.code for i in planning.validate(plan, prefs, pool, {}, elsewhere=[fort]) if i.severity == "error"]
+    assert "missing_interest" in alone and "missing_interest" not in trip
+
+
+def test_a_new_trip_in_the_same_session_starts_clean(settings, world, fake_redis):
+    # context switch: after a Pondicherry trip, asking for Bangalore plans Bangalore, with nothing of the old trip
+    settings = replace(settings, redis_url=URL)
+    old = Store(URL, A)
+    pondy = {"id": "osm-pondy", "name": "Rock Beach", "kind": "activity", "category": "beach",
+             "lat": 11.93, "lon": 79.83, "duration_min": 90}
+    _go(old.set_json("trip", {"city": "Pondicherry", "ask": "3 days in Pondicherry", "days_asked": 3, "budget": 17000,
+                              "days": [{"label": "", "stops": ["Rock Beach", "Le Cafe"]}],
+                              "previous": {"prefs": {"city": "Pondicherry", "days": 3}, "stop_ids": ["osm-pondy"],
+                                           "stop_names": ["Rock Beach"]}}))
+    _go(old.set_json("places:last", [pondy]))
+    _go(old.set_json("events:last", {"rows": [{"id": "evt-nye", "name": "Pondy NYE party", "kind": "event",
+                                               "category": "event", "url": "https://x.test/nye"}],
+                                     "provider": "Firecrawl"}))
+    _go(old.add_turn("user", "3 days in Pondicherry for new year"))
+    _go(old.add_turn("assistant", "Here's your 3-day Pondicherry trip."))
+    fake = FakeLLM(parse={"intent": "plan", "city": "Bangalore", "budget": 2000, "hours": 4,
+                          "interests": ["books", "food"]})
+    prev = {"stop_ids": ["osm-pondy"], "stop_names": ["Rock Beach"], "days": [["Rock Beach", "Le Cafe"]],
+            "prefs": {"city": "Pondicherry", "days": 3, "budget": 17000, "currency": "INR"}}
+    events = _run(PlanRequest(text="Now plan Bangalore, Saturday, 4 hours, 2000, books and food", session_id=A,
+                              previous=prev), settings, world, fake)
+    plan = next(e for e in events if e["type"] == "plan")
+    ids = {s["candidate_id"] for s in plan["plan"]["stops"]}
+    assert plan["prefs"]["city"] == "Bangalore" and "osm-pondy" not in ids and "evt-nye" not in ids
+    assert plan["budget"] == 2000
+    assert not [m for m in fake.seen if "The trip on screen" in m]   # the planner never sees the old trip
+    trip = _go(old.get_json("trip"))
+    assert trip["city"] == "Bangalore"                       # the session now holds the new trip

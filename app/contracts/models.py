@@ -51,6 +51,8 @@ class PreviousPlan(BaseModel):
     prefs: dict = Field(default_factory=dict)
     stop_ids: list[str] = Field(default_factory=list, max_length=8)
     stop_names: list[str] = Field(default_factory=list, max_length=8)
+    # every day of a stay of several days, each day's stop names, so a follow-up can keep the days it doesn't change
+    days: list[list[str]] = Field(default_factory=list, max_length=14)
 
 
 Energy = Literal["low", "medium", "high"]

@@ -908,7 +908,8 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     new_interests = (canonical_interests([i.lower() for i in req.interests] + strs(m.get("interests"), 8, 30))
                      + rules.interests + picked)
     interests = list(dict.fromkeys(new_interests or b.interests))
-    if base and new_interests and re.search(r"\b(add|also|more)\b", req.text.lower()):
+    if base and new_interests and (b.days >= 2 or re.search(r"\b(add|also|more)\b", req.text.lower())):
+        # a change to a stay of several days keeps the trip's interests and adds the new ones
         interests = list(dict.fromkeys(b.interests + new_interests))
     interests = [i for i in interests if i][:8]
     said = (set(rules.interests) | set(canonical_interests([i.lower() for i in req.interests])) | set(b.interests)

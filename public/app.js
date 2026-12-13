@@ -277,7 +277,7 @@
       const st = p.stay;
       card.append(el("div", { class: "drive stay" },
         el("p", {}, el("strong", { text: `Stay: ${st.name}` }), st.area ? `, ${st.area}` : "",
-          st.km_to_stops != null ? `, ${st.km_to_stops} km from the stops.` : "."),
+          st.km_to_stops >= 1 ? `, ${st.km_to_stops} km from the stops.` : st.km_to_stops > 0 ? ", close to the stops." : "."),
         el("p", { class: "drive-costs", text: `About ${money(st.per_night, cur)} a night, ${money(st.total, cur)} for ${st.nights} night${st.nights > 1 ? "s" : ""}.` }),
         st.note && el("p", { class: "hint", text: st.note })));
     }
@@ -325,7 +325,8 @@
       readOnly || p.trip ? [] : (config.quick_edits || []).map((q) => el("button", { type: "button", class: "pill", text: q, onclick: () => send({ text: q }, q) }))));
     if (!readOnly) {
       // the plan on screen is the one a follow-up changes
-      previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title) };
+      previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title),
+        days: [p, ...(p.extra_days || [])].slice(0, 14).map((d) => (d.stops || []).slice(0, 8).map((s) => String(s.title || "").slice(0, 90))) };
       text.placeholder = "Change something, or plan another day";
     }
     return card;

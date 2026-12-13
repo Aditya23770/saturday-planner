@@ -144,6 +144,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 pass
     if store.on:
         logger.info("session memory: %d turns, trip %s", len(saved_turns), "yes" if trip else "no")
+    if not trip and req.previous and len(req.previous.days) > 1:
+        # no saved trip (memory off or expired): the browser's copy of every day stands in for it
+        old = req.previous.prefs or {}
+        trip = {"city": old.get("city", ""), "days_asked": old.get("days") or len(req.previous.days),
+                "ask": "", "days": [{"label": "", "stops": [n for n in d if n][:8]} for d in req.previous.days]}
 
     # Start the city lookup now if the city is already obvious, so it overlaps with reading the request.
     early_city = canonical_city(req.city or req.answers.get("city", "") or parse_city(req.text) or "") if (
@@ -332,8 +337,19 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         found = await places.osm_places(loc["lat"], loc["lon"], prefs.interests, prefs.vegetarian, prefs.currency,
                                         http, places_radius(settings.places_radius_m, n), settings.places_timeout_s,
                                         days=n)
+        if follow_up:   # a change to the trip keeps the places it already had, so unchanged days can stay
+            have = {c.id for c in found}
+            for row in await store.get_json("places:last") or []:
+                try:
+                    c = Candidate.model_validate(row)
+                except Exception:
+                    continue
+                if c.id not in have:
+                    found.append(c)
+                    have.add(c.id)
         if found:
             await store.set_json(name, [c.model_dump() for c in found])
+            await store.set_json("places:last", [c.model_dump() for c in found])
         return found
 
     async def get_events():
@@ -348,13 +364,22 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 return rows, str(hit.get("provider", "web")) + " (cached)"
             except Exception:
                 pass
+        if follow_up:   # a change to the trip keeps its event leads (a New Year's party) without searching again
+            last = await store.get_json("events:last")
+            if last and last.get("rows"):
+                try:
+                    rows = [Candidate.model_validate(c) for c in last["rows"]]
+                    return rows, str(last.get("provider", "web")) + " (cached)"
+                except Exception:
+                    pass
         rows, provider = await events_tool.search_events(city, prefs.interests, when, prefs.currency,
                                                          prefs.search_queries, settings.firecrawl_api_key,
                                                          settings.search_api_key, http, settings.events_timeout_s,
-                                                         pages=prefs.web_pages)
+                                                         pages=None if follow_up and not prefs.web_pages else prefs.web_pages)
         if rows and provider != "skipped":
-            await store.set_json(name, {"rows": [c.model_dump() for c in rows],
-                                        "provider": provider.replace(" (cached)", "")})
+            saved = {"rows": [c.model_dump() for c in rows], "provider": provider.replace(" (cached)", "")}
+            await store.set_json(name, saved)
+            await store.set_json("events:last", saved)
         return rows, provider
 
     async def get_persona():
@@ -742,7 +767,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         plan.overview = _trip_overview(plan, prefs, stay_days, stay_forecasts)
         if follow_up:
             plan.overview.insert(0, f"Here's your whole {1 + len(plan.extra_days)}-day trip again, "
-                                    f"with your change worked in: \u201c{follow_up}\u201d.")
+                                    f"with your change worked in: \u201c{follow_up.rstrip(' .!?')}\u201d.")
         if stay_days and (stay_days[0] - today).days > 15:
             prefs.assumptions.append("The forecast only reaches 16 days ahead, so check the weather closer to the trip.")
     elif not is_edit:
@@ -765,7 +790,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                    if s.place and s.place.lat is not None]
             centre = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)) if pts else (loc["lat"], loc["lon"])
             stay = await travel.find_stay(centre, stay_kind, prefs.currency, nights, prefs.people, http, city=city)
-            label = f"{stay.name}, {stay.km_to_stops} km from the stops" if stay else ""
+            label = (f"{stay.name}, " + ("close to the stops" if stay.km_to_stops < 1 else
+                                         f"{stay.km_to_stops:g} km from the stops")) if stay else ""
             if stay is None:
                 stay = travel.stay_estimate(centre, stay_kind, prefs.currency, nights, prefs.people, city)
                 label = "No hotel on the map nearby, so the nights use a typical price"
@@ -1197,7 +1223,7 @@ def _trip_overview(plan: Plan, prefs: Preferences, days: list[date], forecasts: 
         why = (f"you gave {first.strftime('%B')}, not dates, and the forecast doesn't reach that far yet, so I took "
                f"the first full week from a Saturday, planned for fair weather.")
     else:
-        why = "the dates you gave."
+        why = "those are the dates you gave."
     lines = [f"Your {k} day{'s' if k > 1 else ''}: {span}, because {why}"]
     if k < prefs.days:
         lines.append(f"You asked for {prefs.days} days; the places worth your time fit well in {k}, "

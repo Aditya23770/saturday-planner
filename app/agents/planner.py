@@ -13,6 +13,7 @@ should fall back to the rule-based planner.
 import asyncio
 import inspect
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -94,10 +95,15 @@ def parse_turn(text: str) -> Turn:
     return Turn("final", data=None, thought=thought, raw=text)
 
 
+_trace = logging.getLogger("saunter.trace")
+
+
 def _step(sid: str, label: str, status: str, detail: str = "", ms: int | None = None, tool: str = "") -> dict:
     event = {"type": "step", "id": sid, "label": label, "status": status, "detail": detail, "tool": tool}
     if ms is not None:
         event["ms"] = ms
+    if status != "running":   # the planner's steps in the server logs too, so a fallback can be traced
+        _trace.info("step %s %s %s%s", sid, status, (detail or "")[:200], f" ({ms} ms)" if ms is not None else "")
     return event
 
 
@@ -546,7 +552,9 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         clabel = "Checking the plan" if fixes == 0 else "Re-checking the plan"
         yield _step(cid, clabel, "running", tool="validatePlan")
         t1 = time.perf_counter()
-        issues = planning.validate(plan, prefs, box.by_id, weather)
+        later = [c for opt in planning.options_of(data)[1:days] for c, _, _ in planning.picks_from_model(opt, box.by_id)[0]
+                 ] if days > 1 else []
+        issues = planning.validate(plan, prefs, box.by_id, weather, elsewhere=later)
         issues += [Issue(code="unknown_place", severity="error", message=f"'{u}' is not one of the listed places.")
                    for u in unknown]
         if not picks:
