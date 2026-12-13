@@ -697,7 +697,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     if llm is not None and plan.composed_by == "model" and plan.stops and settings.writer_seconds > 0 \
             and left > settings.writer_seconds / 2:
         async for item in writer_agent.run(llm, prefs, plan, wx, req.text, deadline=time.perf_counter() + min(
-                left, settings.writer_seconds), max_tokens=settings.writer_max_tokens, notes=research_text):
+                left, settings.writer_seconds), max_tokens=settings.writer_max_tokens, notes=research_text,
+                max_tools=settings.writer_max_tools):
             if isinstance(item, tuple):
                 if item[1] is not None:
                     yield {"type": "story", **item[1].model_dump()}

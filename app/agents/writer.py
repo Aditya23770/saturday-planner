@@ -13,10 +13,16 @@ from pydantic import ValidationError
 
 from app import prompts
 from app.contracts import Plan, Preferences, WriterOut
+from app.contracts.tool_io import _currency
 from app.core.llm import LLMClient, LLMError
+from app.tools import fx
 from app.tools.preferences import fmt_money
 
 SYSTEM = prompts.load("writer")
+_ATTR = re.compile(r"(\w+)\s*=\s*[\"']?([^\"'\s/>]+)")
+_TAG = "<convert"
+# "₹10,800 (120 USD)", "₹11,090–₹14,695 (120–159 USD)", "$27 (about ₹2,295)": a foreign price already paired with rupees
+_DONE = re.compile(r"₹\s?[\d,.]+(?:\s?[–-]\s?₹?\s?[\d,.]+)?\s*\([^()]*\)|[^\s()]+(?:\s[A-Za-z]{3})?\s?\(about ₹[^()]*\)")
 _OPEN = re.compile(r"<(summary|tradeoffs|backup)>|<why\s+id\s*=\s*[\"']?([^\"'>\s]+)[\"']?\s*>")
 
 
@@ -45,6 +51,106 @@ def context(prefs: Preferences, plan: Plan, weather: dict, request: str, notes: 
     if notes:
         lines.append(notes[:3000])
     return "\n".join(lines)
+
+
+class CurrencyTool:
+    """The writer's convertCurrency tool. The model writes <convert amount="20" from="USD"/> where a price goes;
+    the tag is resolved as the text streams, so the page shows today's figure in the user's currency and the
+    writer never does the arithmetic itself. A final check (sweep) converts any foreign price the model wrote
+    without the tool, so a figure missed by the earlier steps still reaches the page in rupees."""
+
+    def __init__(self, to: str = "INR", limit: int = 10) -> None:
+        self.to = (to or "INR").upper()
+        self.limit = max(0, limit)
+        self.calls: list[dict] = []
+        self.swept = 0
+        self.buf = ""
+
+    def call(self, attrs: str) -> str:
+        args = {k.lower(): v for k, v in _ATTR.findall(attrs)}
+        frm = str(_currency(args.get("from") or args.get("currency") or "") or "").upper()
+        try:
+            amount = float(str(args.get("amount", "")).replace(",", ""))
+        except ValueError:
+            return ""
+        if amount <= 0 or len(frm) != 3:
+            return ""
+        plain = f"{amount:,.0f} {frm}" if amount >= 100 else f"{amount:g} {frm}"
+        if len(self.calls) >= self.limit:
+            return plain
+        out = fx.convert(amount, frm, self.to)
+        self.calls.append({"amount": amount, "from": frm, "to": self.to,
+                           "result": round(out.amount, 2) if out else None, "note": out.note if out else "no rate"})
+        if out is None:
+            return plain
+        if frm == self.to:
+            return fmt_money(amount, self.to)
+        return f"{fmt_money(out.amount, self.to)} ({plain})"
+
+    def feed(self, piece: str) -> str:
+        """Text with every finished tag resolved; a tag still arriving is held back until it closes."""
+        self.buf += piece
+        out: list[str] = []
+        while self.buf:
+            i = self.buf.lower().find(_TAG)
+            if i == -1:
+                keep = 0   # hold a tail that could be the start of a tag
+                for k in range(min(len(_TAG) - 1, len(self.buf)), 0, -1):
+                    if _TAG.startswith(self.buf[-k:].lower()):
+                        keep = k
+                        break
+                out.append(self.buf[:len(self.buf) - keep])
+                self.buf = self.buf[len(self.buf) - keep:]
+                break
+            out.append(self.buf[:i])
+            rest = self.buf[i:]
+            j = rest.find(">")
+            if j == -1:
+                if len(rest) > 160:   # not a real tag: let it through as text
+                    out.append(rest)
+                    rest = ""
+                self.buf = rest
+                break
+            out.append(self.call(rest[len(_TAG):j]))
+            self.buf = re.sub(r"^\s*</convert>", "", rest[j + 1:], flags=re.I)
+        return re.sub(r"</convert>", "", "".join(out), flags=re.I)
+
+    def flush(self) -> str:
+        text, self.buf = self.buf, ""
+        return "" if text.lower().startswith(_TAG) else text
+
+    def sweep(self, text: str) -> str:
+        if not text or self.to != "INR" or not fx.has_foreign(text):
+            return text
+        kept: list[str] = []
+
+        def hide(m: re.Match) -> str:   # figures already shown in rupees stay as they are
+            kept.append(m.group(0))
+            return f"\x00{len(kept) - 1}\x00"
+
+        masked = _DONE.sub(hide, text)
+        fixed = fx.annotate(masked, self.to)
+        self.swept += fixed.count("(about ₹") - masked.count("(about ₹")
+        return re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], fixed)
+
+    def sweep_out(self, out: WriterOut) -> WriterOut:
+        return out.model_copy(update={"summary": self.sweep(out.summary), "backup": self.sweep(out.backup),
+                                      "why": {k: self.sweep(v) for k, v in out.why.items()},
+                                      "tradeoffs": [self.sweep(t) for t in out.tradeoffs]})
+
+    def step(self) -> dict | None:
+        if not self.calls and not self.swept:
+            return None
+        bits = []
+        if self.calls:
+            bits.append(f"{len(self.calls)} price{'s' if len(self.calls) != 1 else ''} converted by the writer")
+        if self.swept:
+            bits.append(f"{self.swept} more caught in the final check")
+        live = fx.status()
+        rate = f"European Central Bank rate of {live['date']}" if live["live"] else "a typical rate"
+        return {"type": "step", "id": "write-fx", "label": "Converting prices in the write-up", "status": "done",
+                "detail": f"{', '.join(bits)}, to {self.to} at {rate}.", "tool": "convertCurrency",
+                "calls": self.calls[:10]}
 
 
 class TagStream:
@@ -137,7 +243,7 @@ def restore(plan: Plan) -> WriterOut | None:
 
 
 async def run(llm: LLMClient, prefs: Preferences, plan: Plan, weather: dict, request: str, *,
-              deadline: float, max_tokens: int = 700, notes: str = ""):
+              deadline: float, max_tokens: int = 700, notes: str = "", max_tools: int = 10):
     """Yields write events, then ("final", WriterOut | None)."""
     t0 = time.perf_counter()
     yield {"type": "step", "id": "write", "label": "Writing why each stop fits you", "status": "running",
@@ -145,23 +251,25 @@ async def run(llm: LLMClient, prefs: Preferences, plan: Plan, weather: dict, req
     messages = [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": context(prefs, plan, weather, request, notes)}]
     stream = TagStream()
+    money = CurrencyTool(prefs.currency, max_tools)
     late = False
     wrote = False
     try:
         async for piece in llm.stream_text(messages, max_tokens=max_tokens, temperature=0.5, label="write"):
-            for field, sid, delta in stream.feed(piece):
+            for field, sid, delta in stream.feed(money.feed(piece)):
                 wrote = True
                 yield {"type": "write", "field": field, "id": sid, "delta": delta}
             if time.perf_counter() > deadline:
                 late = True
                 break
-        for field, sid, delta in stream.flush():
+        for field, sid, delta in [*stream.feed(money.flush()), *stream.flush()]:
             yield {"type": "write", "field": field, "id": sid, "delta": delta}
     except LLMError as exc:
         yield {"type": "step", "id": "write", "label": "Writing why each stop fits you", "status": "fallback",
                "detail": f"{exc} Keeping the planner's own words.", "tool": "generateFinalPlan",
                "ms": int((time.perf_counter() - t0) * 1000)}
-        yield ("final", restore(plan) if wrote else None)
+        kept = restore(plan) if wrote else None
+        yield ("final", money.sweep_out(kept) if kept else None)
         return
     out = finish(stream.parts, plan, stream.closed)
     ms = int((time.perf_counter() - t0) * 1000)
@@ -174,4 +282,9 @@ async def run(llm: LLMClient, prefs: Preferences, plan: Plan, weather: dict, req
         yield {"type": "step", "id": "write", "label": "Writing why each stop fits you", "status": "done",
                "detail": ("Cut short to stay quick" if late else f"Reasons for {len(out.why)} of {len(plan.stops)} stops"),
                "tool": "generateFinalPlan", "ms": ms}
+    if out is not None:
+        out = money.sweep_out(out)
+    fx_step = money.step()
+    if fx_step:
+        yield fx_step
     yield ("final", out)
