@@ -37,6 +37,7 @@ class Settings:
     max_revisions: int
     planner_max_steps: int
     planner_max_tools: int
+    planner_retries: int
     preferences_max_tools: int
     writer_max_tools: int
     web_searches_per_plan: int
@@ -91,6 +92,7 @@ def load_settings() -> Settings:
         max_revisions=env_int("MAX_REVISIONS", 2),
         planner_max_steps=env_int("PLANNER_MAX_STEPS", 13),
         planner_max_tools=env_int("PLANNER_MAX_TOOLS", 10),
+        planner_retries=max(0, min(4, env_int("PLANNER_RETRIES", 2))),
         preferences_max_tools=env_int("PREFERENCES_MAX_TOOLS", 10),
         writer_max_tools=env_int("WRITER_MAX_TOOLS", 10),
         web_searches_per_plan=env_int("WEB_SEARCHES_PER_PLAN", 3),

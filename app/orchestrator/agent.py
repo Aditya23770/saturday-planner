@@ -447,7 +447,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                        time.perf_counter() + settings.planner_seconds)
         async for item in planner_agent.run(llm, prefs, candidates, wx, city, persona=persona, change=change,
                                             on_screen=on_screen, options=want, max_steps=settings.planner_max_steps,
-                                            max_tools=settings.planner_max_tools, deadline=deadline,
+                                            max_tools=settings.planner_max_tools, retries=settings.planner_retries, deadline=deadline,
                                             max_tokens=settings.compose_max_tokens, kit=kit, report=report,
                                             label="Changing the plan" if is_edit else "Planning with tools"):
             if isinstance(item, tuple):

@@ -249,7 +249,7 @@ class Result:
 
 async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str, *,
               persona: str = "", change: str = "", on_screen: list[str] | None = None, options: int = 1,
-              max_steps: int = 5, max_tools: int = 3, deadline: float | None = None, max_tokens: int = 1800,
+              max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
               label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = ""):
     box = Toolbox(prefs, candidates, weather, city, kit)
     n = 1 if change else max(1, min(options, 3))
@@ -269,7 +269,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
     t0 = time.perf_counter()
     tools_used, seen, empties, fixes, steps = 0, set(), 0, 0, 0
     nudged = False
-    contract_fixes = 0
+    contract_fixes = check_fixes = 0
     while True:
         if steps >= max_steps:
             yield _step("repair", f"Still not right after {fixes} fixes", "fallback",
@@ -372,6 +372,12 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
             return
         yield _step(cid, clabel, "failed", "; ".join(e.message for e in errors[:3]), _ms(t1), "validatePlan")
         fixes += 1
+        check_fixes += 1
+        if check_fixes > retries:   # a planner that can't pass the checks after its retries hands over in time
+            yield _step("draft", label, "fallback", f"The plan still broke the checks after {retries} "
+                        f"retr{'y' if retries == 1 else 'ies'}. Switching to the rule-based planner.", _ms(t0), "planner")
+            yield ("final", None)
+            return
         if steps >= max_steps:
             continue   # the cap check at the top reports the fallback
         yield _step(f"revise{fixes}", "Fixing the plan", "running",

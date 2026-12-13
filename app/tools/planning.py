@@ -141,7 +141,10 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
         issues.append(Issue(code=code, severity=severity, message=message))
 
     if len(plan.stops) < 2 and prefs.hours >= 2:
-        add("too_few", "error", "The plan has fewer than 2 stops for a multi-hour outing.")
+        only = candidates.get(plan.stops[0].candidate_id) if plan.stops else None
+        show = only is not None and serves_must(only, prefs) and only.duration_min >= 120
+        # a film night that is only the film is thin, not wrong
+        add("too_few", "warning" if show else "error", "The plan has fewer than 2 stops for a multi-hour outing.")
     ids = [s.candidate_id for s in plan.stops]
     if len(ids) != len(set(ids)):
         add("duplicate", "error", "The same place appears twice.")
@@ -184,11 +187,14 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
     used = [candidates[s.candidate_id] for s in plan.stops if s.candidate_id in candidates]
     people = max(1, prefs.people)
     affordable = [c for c in candidates.values() if c.cost_pp * people <= budget / 2]
+    from app.orchestrator.report import MUST_CHECK
     # money a swap could free: what the plan has left plus the stops no must-have depends on
     room = max(0.0, budget - plan.total_cost) + sum(c.cost_pp * people for c in used if not serves_must(c, prefs))
     for interest in prefs.interests:
         cats = interest_categories(interest)
-        options = [c for c in affordable if covers(c, interest)]
+        must = any(MUST_CHECK.get(m, ("",))[0] == interest for m in prefs.must_include)
+        pool_ok = [c for c in candidates.values() if c.cost_pp * people <= budget] if must else affordable
+        options = [c for c in pool_ok if covers(c, interest)]
         if cats and options and not any(covers(c, interest) for c in used) and prefs.hours >= 3:
             fits = min(c.cost_pp for c in options) * people <= room
             add("missing_interest", "error" if fits and interest not in prefs.inferred else "warning",
@@ -298,7 +304,7 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
             taken = {c.id for c, _, _ in picks}
             if not interest_categories(interest) or any(covers(c, interest) for c, _, _ in picks):
                 continue
-            cap = prefs.budget * (0.85 if interest in asked else 0.5)
+            cap = prefs.budget * (1.0 if interest in asked else 0.5)
             fits = [c for c in pool if covers(c, interest) and c.id not in taken and c.cost_pp * people <= cap
                     and (interest not in asked or serves_must(c, prefs))]
             def sole(k: int) -> bool:   # stop k is the only one serving some other interest
@@ -333,7 +339,9 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
             free = [k for k in range(len(picks)) if not serves_must(picks[k][0], prefs)]
             if len(picks) > 2 and free:
                 picks.pop(max(free, key=lambda k: picks[k][0].cost_pp))
-            elif len(picks) > 1:   # nothing left to trim but the must-have itself: budget wins
+            elif len(picks) > 1 and any(picks[k][0].cost_pp > 0 for k in free):   # keep the must-have alone
+                picks.pop(max(free, key=lambda k: picks[k][0].cost_pp))
+            elif len(picks) > 1:   # nothing left to trim but must-haves: budget wins
                 priciest = max(range(len(picks)), key=lambda k: picks[k][0].cost_pp)
                 cheaper = [c for c in pool if c.id not in taken and c.cost_pp < picks[priciest][0].cost_pp]
                 if cheaper:
