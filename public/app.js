@@ -517,9 +517,9 @@
   }
 
   function renderLeads(t, list) {
-    t.leads = el("section", { class: "leads" }, el("h4", { text: "Also on that day" }),
-      el("ul", {}, list.map((l) => el("li", {}, safeUrl(l.url) ? el("a", { href: l.url, target: "_blank", rel: "noopener", text: l.name }) : l.name))),
-      el("p", { class: "hint", text: "Found on the web just now. Check dates and prices at the link." }));
+    t.leads = el("section", { class: "leads" }, el("h4", { text: "More to explore" }),
+      el("p", { class: "hint", text: "A few extra ideas around your dates. Open each one on its own site for prices, timings and the latest details." }),
+      el("ul", {}, list.map((l) => { const n = Logic.leadName(l.name, l.url); return el("li", {}, safeUrl(l.url) ? el("a", { href: l.url, target: "_blank", rel: "noopener", text: n }) : n); })));
   }
 
   // ---------- request ----------

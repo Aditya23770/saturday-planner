@@ -119,6 +119,17 @@
     return pool[Math.floor(rand() * pool.length) % pool.length] || LINES.any[0];
   }
 
-  const api = { friendlyLine, LINES, money, dur, totalOf, toggleMood, readLines, applyStory, canSend, sentLine };
+
+  // A link to explore gets a short, plain name: the page's own title without the site name and the extra
+  // words after a bar or dash ("Food & Drink Events in London | Festivals | LON events" becomes
+  // "Food & Drink Events in London"), or the site's name when the title says nothing.
+  function leadName(name, url) {
+    let n = String(name || "").split(/\s+[|\u2013\u2014-]\s+|\s*\|\s*/)[0].trim();
+    if (n.length > 60) n = n.slice(0, 57).replace(/\s+\S*$/, "") + "...";
+    if (n) return n;
+    try { return new URL(url).hostname.replace(/^www\./, ""); } catch (e) { return "More ideas"; }
+  }
+
+  const api = { leadName, friendlyLine, LINES, money, dur, totalOf, toggleMood, readLines, applyStory, canSend, sentLine };
   if (typeof module === "object" && module.exports) module.exports = api; else root.Logic = api;
 })(typeof window !== "undefined" ? window : globalThis);

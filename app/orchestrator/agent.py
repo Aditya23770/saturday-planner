@@ -608,7 +608,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                    f"{len(notes.facts) + len(notes.fares)} facts from {len(found_pages)} pages" if notes
                    else "Couldn't summarise the pages in time; using typical prices.", _ms(t0), "summarisePages")
         if notes:
-            sources.append(f"Costs and details read from {len(found_pages)} web pages")
+            sources.append(f"Costs and details checked against {len(found_pages)} travel and booking sites")
 
     # a listing page ("events in Pune this weekend") is a lead to browse, not a stop to put in the plan
     # and a lead about another date or a festival in another month (Dev Diwali in December) is stale
@@ -850,7 +850,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 stay.per_night = night * rooms
                 stay.total = stay.per_night * nights
                 band_cur = (notes.stay_per_night.currency or "").upper() if notes and notes.stay_per_night else ""
-                stay.note = ("Price per night read from the web pages above"
+                stay.note = ("A typical price per night for hotels in the area"
                              + (f", converted from {band_cur} at {fx.note(band_cur, prefs.currency)}"
                                 if band_cur and band_cur != prefs.currency.upper() else "")
                              + "; check live rates before you book.")

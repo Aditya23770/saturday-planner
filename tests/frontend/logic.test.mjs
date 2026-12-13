@@ -94,3 +94,10 @@ test("the loader never shows the same line twice in a row", () => {
     assert.notEqual(L.friendlyLine({ tool: "getWeather" }, a, () => i / 20), a);
   }
 });
+
+test("a link to explore gets a short plain name", () => {
+  assert.equal(L.leadName("Food & Drink Events in London | Festivals & Tastings | LON events", "https://allevents.in/x"), "Food & Drink Events in London");
+  assert.equal(L.leadName("Best Food & Drink events in London January 2026 | AllEvents", "https://allevents.in/y"), "Best Food & Drink events in London January 2026");
+  assert.equal(L.leadName("Winter Wonderland - Hyde Park", "https://a.b"), "Winter Wonderland");
+  assert.equal(L.leadName("", "https://www.timeout.com/london"), "timeout.com");
+});
