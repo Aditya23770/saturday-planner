@@ -46,6 +46,24 @@
       el("p", { class: "hint", text: `Shares of your ${money(whole, cur)} budget, for everyone going.` }));
   }
 
+  // what the trip's leftover money could go on: famous food, things the place is known to sell, experiences
+  const IDEA_KIND = { food: "Eat", shopping: "Buy", experience: "Do", other: "Try" };
+  function spendIdeas(p) {
+    const ideas = (p.spend_ideas || []).filter((i) => i && i.title);
+    if (!ideas.length) return null;
+    return el("section", { class: "ideas", "aria-label": "Worth eating, buying and trying there" },
+      el("h3", { text: "Worth eating, buying and trying there" }),
+      el("ul", { class: "idea-list" }, ideas.map((i) => el("li", { class: `idea ${i.kind || "other"}` },
+        el("span", { class: "idea-kind", text: IDEA_KIND[i.kind] || "Try" }),
+        el("span", { class: "idea-body" },
+          safeUrl(i.url) ? el("a", { href: safeUrl(i.url), target: "_blank", rel: "noopener", class: "idea-title", text: i.title })
+            : el("strong", { class: "idea-title", text: i.title }),
+          [i.city, i.where].filter(Boolean).length ? el("span", { class: "idea-where", text: [i.where, i.city].filter(Boolean).join(", ") }) : null,
+          i.why ? el("span", { class: "idea-why", text: i.why }) : null,
+          i.price_note ? el("span", { class: "idea-price", text: `The page says ${i.price_note}` }) : null)))),
+      el("p", { class: "hint", text: "Picked from travel pages for this trip; check prices and hours there." }));
+  }
+
   const el = (tag, attrs = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -324,6 +342,8 @@
     if (p.backup) card.append(el("p", { class: "planb" }, el("strong", { text: "If it rains or a place is full: " }), p.backup));
     const moneyCard = moneyBreakdown(p, cur, e.budget);
     if (moneyCard) card.append(moneyCard);
+    const ideasCard = spendIdeas(p);
+    if (ideasCard) card.append(ideasCard);
 
     // the reasoning is there for anyone who wants it, folded away for everyone else
     const notes = el("div", { class: "notes" });

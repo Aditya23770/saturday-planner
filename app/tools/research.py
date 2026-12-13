@@ -322,15 +322,17 @@ def web_place_candidates(out: WebPlacesOut | None, city: str, currency: str, hav
         name = p.name.strip()
         if not _same_city(p.city, city) or name.lower() in have:
             continue
-        cat, kind, tag = _WEB_KIND.get(p.kind, ("attraction", "activity", ""))
+        cat, kind, interest = _WEB_KIND.get(p.kind, ("attraction", "activity", ""))
         cost, minutes, indoor = typical(cat, currency)
         if cat == "adventure":
             minutes = max(minutes, 300)   # a trek fills most of a day
         site = re.sub(r"^https?://(www[.])?", "", p.url).split("/")[0]
+        # a place in another city of the trip carries that city, so its day, its map link and its checks know it
+        tags = ([interest] if interest else []) + ([f"city:{tag}"] if tag else [])
         rows.append(Candidate(id="web-" + hashlib.sha1(f"{city}|{name}".lower().encode()).hexdigest()[:8],
                               name=name[:80], kind=kind, category=cat,
                               area=", ".join(x for x in (p.area, tag) if x)[:80], cost_pp=cost,
-                              duration_min=minutes, indoor=indoor, tags=[tag] if tag else [], source="web",
+                              duration_min=minutes, indoor=indoor, tags=tags, source="web",
                               url=p.url, note=(p.note or f"Recommended by {site}.")[:200]))
         have.add(name.lower())
     return rows[:30]

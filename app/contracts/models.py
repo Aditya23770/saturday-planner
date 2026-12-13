@@ -236,6 +236,18 @@ class WeekPlan(BaseModel):
     planned_by: Literal["model", "rules"] = "model"
 
 
+class SpendIdea(BaseModel):
+    """A way to use the money the days leave over: a famous dish, a thing the place is known to sell, an
+    experience. Found on a web page during planning; price_note is what the page said, never a computed figure."""
+    title: str
+    kind: Literal["food", "shopping", "experience", "other"] = "other"
+    city: str = ""
+    why: str = ""
+    where: str = ""
+    price_note: str = ""
+    url: str = ""
+
+
 class BudgetLine(BaseModel):
     """One row of "Where your money goes": a category of spend, its amount for everyone, and a short note."""
     label: str
@@ -268,6 +280,7 @@ class Plan(BaseModel):
     overview: list[str] = Field(default_factory=list)  # a longer stay: the dates picked and why, then every place
     weeks: list[WeekPlan] = Field(default_factory=list)   # 16 to 30 days: every week; the first is also day by day
     budget_breakdown: list[BudgetLine] = Field(default_factory=list)   # where the money goes, built from the plan
+    spend_ideas: list[SpendIdea] = Field(default_factory=list)   # worth buying or trying there, from web pages
     essentials: float = 0     # a trip away: meals and local rides the stops don't cover, every day, for everyone
     abroad: bool = False      # the trip leaves their home country, so the basics include a local SIM
 

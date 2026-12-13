@@ -43,6 +43,14 @@ RIDE_SEATS = 3  # people who share one ride
 
 # ---------- time helpers ----------
 
+
+def city_of(c: Candidate, city: str) -> str:
+    """The city a place belongs to on a trip of several cities: its city tag, else the trip's first city."""
+    for t in c.tags or []:
+        if t.startswith("city:") and t[5:].strip():
+            return t[5:].strip()
+    return city
+
 def to_min(hhmm: str) -> int:
     h, m = hhmm.split(":")
     return int(h) * 60 + int(m)
@@ -98,7 +106,7 @@ def schedule(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: 
             open_note=f"Open until {until}" if until else "",
             candidate_id=c.id, start=to_hhmm(start), end=to_hhmm(clock), title=c.name, kind=c.kind,
             category=c.category, area=c.area, cost=cost, travel_min=travel_min, travel_cost=fare * rides,
-            why=why.strip(), map_url=map_link(c.name, c.lat, c.lon, city), source=c.source, url=c.url,
+            why=why.strip(), map_url=map_link(c.name, c.lat, c.lon, city_of(c, city)), source=c.source, url=c.url,
             place=c,
         ))
         prev = c

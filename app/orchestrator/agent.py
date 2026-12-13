@@ -28,7 +28,7 @@ from app.core.config import Settings
 from app.core.llm import LLMClient, LLMError
 from app.contracts.tool_io import ResearchOut, WebPlacesOut
 from app.core.store import Store, trip_record, trip_text
-from app.contracts.models import PreviousPlan, Turn
+from app.contracts.models import PreviousPlan, SpendIdea, Turn
 from app.tools import events as events_tool
 from app.tools import fx, research
 from app.orchestrator import report as report_tool
@@ -355,11 +355,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
 
     cache_names: dict[str, str] = {}
 
+    others = [c for c in (prefs.route or []) if c.lower() != city.lower()] if long_stay and not prefs.weeks else []
+    centres: dict[str, tuple[float, float]] = {}
+
     async def get_places():
         # a follow-up in the same conversation reuses the places already found here (no map search again)
         n = prefs.days if long_stay else 1
         name = f"places:{loc['lat']:.3f},{loc['lon']:.3f}:{n}:" + _digest(
-            sorted(prefs.interests), prefs.vegetarian, prefs.currency)
+            sorted(prefs.interests), prefs.vegetarian, prefs.currency, others)
         cache_names["places"] = name
         hit = await store.get_json(name)
         if hit:
@@ -382,6 +385,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         found = await places.osm_places(loc["lat"], loc["lon"], prefs.interests, prefs.vegetarian, prefs.currency,
                                         http, places_radius(settings.places_radius_m, n), settings.places_timeout_s,
                                         days=n)
+        if others:   # a trip through several cities: each other city's places too, tagged with their city
+            found += await _route_places(others, prefs, settings, http, centres, {c.id for c in found})
         if follow_up:   # a change to the trip keeps the places it already had, so unchanged days can stay
             have = {c.id for c in found}
             for row in await store.get_json("places:last") or []:
@@ -797,9 +802,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     if prefs.request:
         report = f"Standalone request: {prefs.request}\n" + report
     if prefs.route and long_stay and not prefs.weeks:
-        report += ("\n\nRoute, in order: " + ", then ".join([city] + prefs.route) + ". Split the days across these "
+        split = route_split([city] + others, prefs.days)
+        report += ("\n\nRoute, in order: " + ", then ".join([city] + others) + ". Split the days across these "
                    "cities in this order, with a travel morning when the city changes, and use the places tagged "
-                   "with each city on its days.")
+                   "with each city on its days (a place with no city tag is in " + city + "). A fair split: "
+                   + "; ".join(f"{c}, {d} day{'s' if d != 1 else ''}" for c, d in split) + ".")
     if research_text:
         report += "\n\n" + research_text
     remembered = trip_text(trip) if trip and trip.get("city") == city and (
@@ -815,9 +822,12 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                    "checkCoverage")
     kit = explore.Kit(http=http, city=city, lat=loc["lat"], lon=loc["lon"], currency=prefs.currency,
                       firecrawl_key=settings.firecrawl_api_key,
-                      searches_left=settings.web_searches_per_plan if missing else 0,
+                      # a trip may also search what each city is famous to eat, buy and do (findLocalSpecials)
+                      searches_left=settings.web_searches_per_plan if missing or (long_stay and trip_away) else 0,
                       results=settings.web_results_per_search, adds_left=settings.add_places_per_plan,
-                      nearby_km=settings.nearby_max_km, timeout=min(8.0, settings.events_timeout_s))
+                      nearby_km=settings.nearby_max_km, timeout=min(8.0, settings.events_timeout_s),
+                      centres=dict(centres))
+    kit.seen_urls |= {pg["url"] for pg in trip_pages if pg.get("url")}
     if llm is not None:
         deadline = min(started + settings.total_seconds - settings.writer_seconds,
                        time.perf_counter() + settings.planner_seconds)
@@ -979,8 +989,17 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                  if a.startswith("No budget given") else a for a in prefs.assumptions]
             trip_total = grown
     total = trip_total if long_stay or journey else prefs.budget
+    if plan.composed_by == "model" and data and llm is not None:
+        # what the planner found worth eating, buying and trying there, each from a page it read in this request
+        plan.spend_ideas = spend_ideas((data or {}).get("extras"), kit.seen_urls)
+    used_ids = {s.candidate_id for d in [plan] + list(plan.extra_days) for s in d.stops}
+    ideas = [i.title for i in plan.spend_ideas][:3] or [
+        c.name for c in sorted((c for c in candidates if c.id not in used_ids and c.kind != "food"
+                                and c.cost_pp > 0 and c.name), key=lambda c: -c.cost_pp)][:3]
     for o in options:   # where the money goes, from each option's own stops, stay and travel
-        o.budget_breakdown = breakdown_tool.build(o, total, max(1, prefs.people))
+        o.budget_breakdown = breakdown_tool.build(o, total, max(1, prefs.people), ideas=ideas,
+                                                  days=1 + len(o.extra_days) if long_stay else 1,
+                                                  currency=prefs.currency)
     follow_ups = nudge_tool.build(plan, prefs, candidates, by_id, wx, budget_total=total,
                                   trip_text=req.text if journey else "",
                                   dropped=(data or {}).get("dropped") if not is_edit else None,
@@ -1022,6 +1041,59 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
 
 _NUMBER_WORDS = {"one": 1, "first": 1, "two": 2, "second": 2, "three": 3, "third": 3, "four": 4, "fourth": 4,
                  "five": 5, "fifth": 5, "six": 6, "sixth": 6, "seven": 7, "seventh": 7}
+
+
+def route_split(cities: list[str], days: int) -> list[tuple[str, int]]:
+    """A fair share of the days for each city of the route, the first cities taking any extra day."""
+    cities = [c for c in cities if c][:max(1, days)]
+    if not cities:
+        return []
+    base, extra = divmod(max(days, len(cities)), len(cities))
+    return [(c, base + (1 if n < extra else 0)) for n, c in enumerate(cities)]
+
+
+async def _route_places(others: list[str], prefs: Preferences, settings: Settings, http: httpx.AsyncClient,
+                        centres: dict, have: set[str]) -> list[Candidate]:
+    """The map's places for each other city of the route, side by side, each tagged with its city."""
+    split = dict(route_split([prefs.city or ""] + others, prefs.days))
+
+    async def one(name: str) -> list[Candidate]:
+        where = await geo.geocode(canonical_city(name), http)
+        if not where:
+            return []
+        centres[name] = (where["lat"], where["lon"])
+        n = max(1, split.get(name, 1))
+        rows = await places.osm_places(where["lat"], where["lon"], prefs.interests, prefs.vegetarian,
+                                       prefs.currency, http, places_radius(settings.places_radius_m, n),
+                                       settings.places_timeout_s, days=n)
+        for c in rows:
+            c.tags = list(dict.fromkeys(list(c.tags) + [f"city:{name}"]))
+            c.area = ", ".join(x for x in (c.area, name) if x)[:80]
+        return rows
+
+    got = await asyncio.gather(*(one(o) for o in others), return_exceptions=True)
+    out: list[Candidate] = []
+    for rows in got:
+        for c in rows if isinstance(rows, list) else []:
+            if c.id not in have:
+                have.add(c.id)
+                out.append(c)
+    return out
+
+
+def spend_ideas(extras, seen_urls: set[str]) -> list[SpendIdea]:
+    """The planner's extras, kept only when they cite a page read in this request, with no dashes."""
+    out = []
+    for e in extras or []:
+        if not isinstance(e, dict) or not e.get("title"):
+            continue
+        url = str(e.get("url") or "")
+        if url not in seen_urls:
+            continue
+        out.append(SpendIdea(**{k: _undash(str(e.get(k) or "")) for k in
+                                ("title", "city", "why", "where", "price_note", "url")},
+                             kind=e.get("kind") if e.get("kind") in ("food", "shopping", "experience") else "other"))
+    return out[:6]
 
 
 def _kept_days(change: str, trip: dict | None) -> dict[int, list[str]]:

@@ -68,6 +68,72 @@ class Kit:
     timeout: float = 8.0
     found_names: list[str] = field(default_factory=list)   # names the last searchWeb turned up
     last_kind: str = ""
+    seen_urls: set[str] = field(default_factory=set)        # pages a search read, so an idea can cite one
+    centres: dict[str, tuple[float, float]] = field(default_factory=dict)   # the other cities of a trip
+
+
+# what a place is worth buying or trying: the words a page uses for it, and how prices look on the page
+_SPECIAL = re.compile(r"\b(famous|known for|must[- ]try|try|taste|dish(es)?|street food|speciality|specialty|local|buy|"
+                      r"souvenirs?|shopping|shop|markets?|flea|antiques?|auctions?|vintage|books?(hops?)?|gadgets?|"
+                      r"electronics|crafts?|handmade|boutiques?|outlets?|tour|class|workshop|experience)\b", re.I)
+_PRICE = re.compile(r"(€|\$|£|¥|₹|\b(eur|usd|gbp|czk|kč|inr|thb|jpy|rs\.?)\b)\s?\d|\d\s?(€|eur|kč|czk|usd)", re.I)
+
+# what each interest adds to the search, so a collector or a reader hears about their kind of shop
+_SPECIAL_WORDS = {"books": "bookshops", "art": "art galleries prints", "history": "antiques flea market",
+                  "shopping": "shopping streets outlets", "music": "record shops", "food": "famous dishes street food",
+                  "tech": "electronics gadgets", "fashion": "fashion boutiques"}
+
+
+def specials_query(city: str, interests: list[str]) -> str:
+    extra = " ".join(dict.fromkeys(_SPECIAL_WORDS[i] for i in interests if i in _SPECIAL_WORDS))
+    return re.sub(r"\s+", " ", f"{city} famous local food to try and what to buy souvenirs markets {extra} prices")[:160]
+
+
+def specials_excerpt(markdown: str, limit: int = 700) -> str:
+    """The lines of a page that name a dish, a thing to buy or an experience, prices first."""
+    from app.tools.research import clean
+    lines = [ln.strip(" -*#") for ln in clean(markdown, 12000).splitlines()]
+    lines = [ln for ln in lines if 15 <= len(ln) <= 240 and _SPECIAL.search(ln)]
+    priced = [ln for ln in lines if _PRICE.search(ln)]
+    rest = [ln for ln in lines if ln not in priced]
+    return re.sub(r"\s+", " ", "; ".join(priced[:6] + rest[:6]))[:limit]
+
+
+async def local_specials(kit: Kit, city: str, interests: list[str]) -> dict:
+    """One Firecrawl search for what a city is famous to eat, buy and do, reading the top pages. Uses one of the
+    plan's search credits. Returns the pages (title, url, the lines that matter) for the planner to choose from."""
+    if not kit.firecrawl_key:
+        return {"error": "Web search is not set up here."}
+    if kit.searches_left <= 0:
+        return {"error": "No web search is left for this plan. Use what you have."}
+    city = re.sub(r"\s+", " ", str(city or kit.city)).strip()[:60] or kit.city
+    query = specials_query(city, interests)
+    key = "specials|" + query.lower()
+    hit = _cached(key)
+    if hit is None:
+        kit.searches_left -= 1
+        r = await kit.http.post("https://api.firecrawl.dev/v2/search",
+                                headers={"Authorization": f"Bearer {kit.firecrawl_key}"},
+                                json={"query": query, "limit": max(1, min(3, kit.results + 1)), "sources": ["web"],
+                                      "scrapeOptions": {"formats": ["markdown"], "onlyMainContent": True,
+                                                        "maxAge": 7 * 24 * 3600 * 1000}},
+                                timeout=kit.timeout + 4)
+        r.raise_for_status()
+        body = r.json() if r.content else {}
+        data = body.get("data") if isinstance(body, dict) else None
+        rows = data.get("web", []) if isinstance(data, dict) else (data or [])
+        pages = []
+        for row in [x for x in rows if isinstance(x, dict)][:3]:
+            url = str(row.get("url") or "")
+            if not url.startswith("https://"):
+                continue
+            lines = specials_excerpt(str(row.get("markdown") or "")) or str(row.get("description") or "")[:300]
+            if lines:
+                pages.append({"title": str(row.get("title") or "")[:100], "url": url[:300], "excerpt": lines})
+        hit = {"city": city, "query": query, "pages": pages}
+        _CACHE[key] = (time.time(), hit)
+    kit.seen_urls |= {p["url"] for p in hit["pages"]}  # type: ignore[index]
+    return hit  # type: ignore[return-value]
 
 
 def _cached(key: str):
@@ -145,7 +211,7 @@ async def search_web(kit: Kit, query: str) -> dict:
     query = re.sub(r"\s+", " ", str(query or "")).strip()[:160]
     if not query:
         return {"error": "Give a query, written the way a person would search."}
-    if kit.city.lower() not in query.lower():
+    if not any(c.lower() in query.lower() for c in [kit.city, *kit.centres]):
         query = f"{query} {kit.city}"
     kit.searches_left -= 1
     key = "web|" + query.lower()
@@ -173,12 +239,13 @@ async def search_web(kit: Kit, query: str) -> dict:
         hit = {"query": query, "pages": pages, "names": names[:10]}
         _CACHE[key] = (time.time(), hit)
     kit.found_names = list(hit["names"])  # type: ignore[index]
+    kit.seen_urls |= {p["url"] for p in hit["pages"]}  # type: ignore[index]
     return hit  # type: ignore[return-value]
 
 
 # ---------- addPlaces ----------
 
-async def add_places(kit: Kit, names: list[str], kind: str, known: set[str]) -> list[Candidate]:
+async def add_places(kit: Kit, names: list[str], kind: str, known: set[str], city: str = "") -> list[Candidate]:
     """Find each named place on the map near the city and return it as a candidate. Names already in the
     plan's list are skipped; anything over 25 km away is a different place with the same name."""
     out: list[Candidate] = []
@@ -189,7 +256,9 @@ async def add_places(kit: Kit, names: list[str], kind: str, known: set[str]) -> 
         if raw.lower() in known:
             continue
         kit.adds_left -= 1
-        r = await kit.http.get(NOMINATIM, params={"q": f"{raw}, {kit.city}", "format": "jsonv2", "limit": 1},
+        where = city if city and city.lower() in {c.lower() for c in kit.centres} else kit.city
+        centre = next((v for k, v in kit.centres.items() if k.lower() == where.lower()), (kit.lat, kit.lon))
+        r = await kit.http.get(NOMINATIM, params={"q": f"{raw}, {where}", "format": "jsonv2", "limit": 1},
                                headers={"User-Agent": USER_AGENT}, timeout=kit.timeout)
         rows = r.json() if r.status_code == 200 else []
         if not rows or not isinstance(rows[0], dict):
@@ -198,14 +267,15 @@ async def add_places(kit: Kit, names: list[str], kind: str, known: set[str]) -> 
             lat, lon = float(rows[0]["lat"]), float(rows[0]["lon"])
         except (KeyError, TypeError, ValueError):
             continue
-        if haversine_km((kit.lat, kit.lon), (lat, lon)) > 25:
+        if haversine_km(centre, (lat, lon)) > 25:
             continue
         category = "ghat" if raw.lower().endswith(" ghat") else cat
         cost, minutes, indoor = typical(category, kit.currency)
         out.append(Candidate(id="web-" + hashlib.sha1(raw.lower().encode()).hexdigest()[:8], name=raw[:80],
                              kind="food" if category in ("restaurant", "cafe") else "activity", category=category,
                              lat=lat, lon=lon, cost_pp=cost, duration_min=minutes, indoor=indoor,
-                             source="web search + OpenStreetMap", tags=[kind] if kind else [],
+                             source="web search + OpenStreetMap",
+                             tags=([kind] if kind else []) + ([f"city:{where}"] if where != kit.city else []),
                              note="Found by a web search; check the hours before you go."))
         known.add(raw.lower())
         if kit.adds_left > 0:

@@ -32,3 +32,11 @@ def test_a_plan_over_budget_says_so():
     plan = Plan(stops=[_stop("a", "Dinner", "food", "restaurant", 3000)])
     rows = breakdown.build(plan, 2000)
     assert rows[-1].kind == "over" and rows[-1].amount == 1000
+
+
+def test_left_over_money_comes_with_ideas():
+    plan = Plan(stops=[_stop("a", "Lunch", "food", "restaurant", 500)], essentials=2000,
+                stay=StayInfo(name="A hotel near your stops", nights=3, per_night=3600, total=10800, source="estimate"))
+    rows = breakdown.build(plan, 50000, ideas=["Paragliding at Solang"], days=4)
+    assert rows[-1].label == "Free to explore and shop" and "Paragliding at Solang" in rows[-1].note
+    assert "a day" in rows[-1].note

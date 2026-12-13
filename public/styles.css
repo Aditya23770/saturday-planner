@@ -285,3 +285,11 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
 .money-bar.left .money-fill { background: var(--ok); }
 .money-bar.over .money-fill { background: var(--bad, #B3261E); }
 .money-pct { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.ideas { margin-top: 1rem; }
+.idea-list { list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .6rem; }
+.idea { display: grid; grid-template-columns: 3.2rem 1fr; gap: .6rem; align-items: start; }
+.idea-kind { font-size: .8rem; font-weight: 600; color: var(--accent); padding-top: .1rem; }
+.idea-body { display: grid; gap: .15rem; }
+.idea-title { font-weight: 600; }
+.idea-where, .idea-price { font-size: .85rem; color: var(--muted); }
+.idea-why { font-size: .9rem; }

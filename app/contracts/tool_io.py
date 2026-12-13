@@ -275,11 +275,37 @@ def _drop_bad(value: Any) -> Any:
     return keep[:3]
 
 
+class ExtraOut(Contract):
+    """Something worth buying or trying in the place, found on a web page by findLocalSpecials: a famous dish, a
+    thing the place is known to sell (gadgets, books, antiques, an auction, a local craft) or an experience."""
+    title: Annotated[str, Field(min_length=1, max_length=90)]
+    kind: Annotated[Literal["food", "shopping", "experience", "other"], BeforeValidator(_lower)] = "other"
+    city: Text(60) = ""
+    why: Text(220) = ""
+    where: Text(120) = ""
+    price_note: Text(80) = ""
+    url: Text(300) = ""
+
+
+def _extras(value: Any) -> Any:
+    # ideas are a nice-to-have: keep the rows that parse, never fail the plan over them
+    if not isinstance(value, list):
+        return []
+    good = []
+    for row in value[:8]:
+        try:
+            good.append(ExtraOut.model_validate(row))
+        except Exception:
+            continue
+    return good[:6]
+
+
 class ComposeOut(Contract):
     """Model call 2: one to three plans (or one per day of a longer stay, up to 7), each a list of place ids
-    with minutes and a reason."""
+    with minutes and a reason, and for a trip the things worth buying or trying there."""
     options: Annotated[list[OptionOut], BeforeValidator(_cap(7)), Field(min_length=1)]
     dropped: Annotated[list[DroppedOut], BeforeValidator(_drop_bad)] = []
+    extras: Annotated[list[ExtraOut], BeforeValidator(_extras)] = []
 
     @model_validator(mode="before")
     @classmethod
