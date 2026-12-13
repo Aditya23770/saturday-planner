@@ -116,3 +116,27 @@ def test_sim_only_when_leaving_home_country_and_one_person_by_default():
     req = PlanRequest(text="plan my 3 days pondicherry trip from Bangalore")
     home, _ = pt.merge(req, pt.rule_preferences(req), {"city": "Pondicherry", "origin": "Bangalore", "days": 3}, today)
     assert not home.abroad and home.people == 1
+
+
+def test_saying_no_budget_in_the_message_means_no_budget_question():
+    from app.tools.preferences import unsure_of_budget
+    for said in ["I don't have any budget", "no budget, just plan it", "plan Goa, budget is flexible",
+                 "money is no issue", "I have no fixed budget", "no idea about budget", "any budget works",
+                 "plan it whatever it costs", "without a budget in mind", "budget not an issue"]:
+        assert unsure_of_budget(said), said
+    for said in ["low budget trip to Goa", "on a budget", "budget 5000", "find a no budget hotel nearby",
+                 "a budget friendly plan", "plan Goa under 20k"]:
+        assert not unsure_of_budget(said), said
+
+
+def test_no_budget_in_the_message_skips_both_budget_questions():
+    from datetime import date
+    from app.contracts.models import PlanRequest
+    from app.tools import preferences as pt
+    text = "plan my 3 days pondicherry trip from Bangalore, I don't have any budget"
+    req = PlanRequest(text=text)
+    model = {"city": "Pondicherry", "origin": "Bangalore", "days": 3,
+             "ask": [{"id": "budget", "text": "How much to spend?", "options": ["5000", "10000"]}]}
+    prefs, qs = pt.merge(req, pt.rule_preferences(req), model, date(2026, 12, 13))
+    assert not any(q.id == "budget" for q in qs)
+    assert not any(q.id == "budget" for q in pt.quick_questions(req, prefs, model))
