@@ -46,3 +46,14 @@ Follow-up
 "status": one short line, under 60 characters, telling the user what you will look for next in plain words ("Looking for calm cafes near Indiranagar"); never mention tools, prompts or JSON.
 
 For edit, give only the fields that change. Use null when the text does not say. Never guess a city or a budget.
+
+Output contract: RouterOut (app/contracts/tool_io.py). Return one JSON object with exactly these keys and types. Example output for "me and 2 friends in Bangalore this Saturday evening, 1500 rupees, we want a movie and some food":
+{"safety": "ok", "scope": "in", "intent": "plan", "reply": "", "edit": "",
+ "kids": null, "people": 3, "occasion": "friends", "day": "this Saturday", "city": "Bangalore",
+ "budget": 1500, "currency": "INR", "hours": null, "start_time": "17:00", "day_end": null, "energy": null,
+ "interests": ["movies", "food"], "must_include": ["a movie"], "sun_event": null, "origin": null,
+ "vegetarian": null, "vegan": null, "avoid_crowds": null, "indoor_only": null, "step_free": null,
+ "other_constraints": [], "moods": [], "trip": "city", "days": null,
+ "search_queries": ["movies showing in Bangalore this Saturday evening"], "web_pages": 1,
+ "ask": [], "status": "Looking for a cinema and dinner in Bangalore"}
+Types: strings are plain text; numbers are numbers, not strings; times are "HH:MM" in 24 hours; unknown values are null; lists are [] when empty. An "ask" item looks like {"id": "trip", "text": "Staying in the city?", "options": ["Stay in the city", "Day trip"]}.

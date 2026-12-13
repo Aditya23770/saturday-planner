@@ -38,6 +38,8 @@ class Settings:
     planner_max_steps: int
     planner_max_tools: int
     planner_retries: int
+    preferences_retries: int
+    writer_retries: int
     preferences_max_tools: int
     writer_max_tools: int
     web_searches_per_plan: int
@@ -73,6 +75,12 @@ class Settings:
                 "writer": self.writer_model or self.llm_model}
 
     @property
+    def layer_retries(self) -> dict[str, int]:
+        """How many more tries each layer gets after a failed call or a broken answer (3 at most)."""
+        return {"preferences": self.preferences_retries, "planner": self.planner_retries,
+                "writer": self.writer_retries}
+
+    @property
     def llm_ready(self) -> bool:
         return bool(self.llm_model and self.llm_api_key)
 
@@ -92,7 +100,9 @@ def load_settings() -> Settings:
         max_revisions=env_int("MAX_REVISIONS", 2),
         planner_max_steps=env_int("PLANNER_MAX_STEPS", 13),
         planner_max_tools=env_int("PLANNER_MAX_TOOLS", 10),
-        planner_retries=max(0, min(4, env_int("PLANNER_RETRIES", 2))),
+        planner_retries=max(0, min(3, env_int("PLANNER_RETRIES", 2))),
+        preferences_retries=max(0, min(3, env_int("PREFERENCES_RETRIES", 2))),
+        writer_retries=max(0, min(3, env_int("WRITER_RETRIES", 2))),
         preferences_max_tools=env_int("PREFERENCES_MAX_TOOLS", 10),
         writer_max_tools=env_int("WRITER_MAX_TOOLS", 10),
         web_searches_per_plan=env_int("WEB_SEARCHES_PER_PLAN", 3),

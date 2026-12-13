@@ -6,6 +6,7 @@ Three habits keep it cheap and quick:
 - every call has a hard timeout, and the caller always has a non-model fallback.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -35,6 +36,13 @@ class _NoStream(Exception):
     def __init__(self, raw: bytes = b"") -> None:
         super().__init__("no stream")
         self.raw = raw
+
+
+class _Transient(LLMError):
+    """A failure worth trying again: the provider was busy (429 or 5xx) or the connection dropped."""
+
+
+MAX_RETRIES = 3   # no layer ever tries more than three times again, whatever the env says
 
 
 class ContractError(LLMError):
@@ -75,10 +83,13 @@ def extract_json(text: str) -> dict:
 
 class LLMClient:
     def __init__(self, base_url: str, model: str, api_key: str, timeout: float = 25.0,
-                 transport: httpx.AsyncBaseTransport | None = None, models: dict[str, str] | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, models: dict[str, str] | None = None,
+                 retries: dict[str, int] | None = None) -> None:
         self.model = model
         # one model per layer ("preferences", "planner", "writer"); a layer with none uses the default model
         self.models = {k: v for k, v in (models or {}).items() if v}
+        # retries per layer, for a busy provider, a dropped connection or a broken contract (2 by default, 3 at most)
+        self.retries = {k: max(0, min(MAX_RETRIES, int(v))) for k, v in (retries or {}).items()}
         self.usage = Usage()
         self._timeout = timeout
         self._http = httpx.AsyncClient(
@@ -98,6 +109,38 @@ class LLMClient:
         """The model for a call, by its label."""
         return self.models.get(self.layer_of(label)) or self.model
 
+    def retries_for(self, label: str) -> int:
+        """How many more tries a call's layer gets after a failure (PREFERENCES_RETRIES, PLANNER_RETRIES,
+        WRITER_RETRIES; 2 by default, never more than 3)."""
+        return self.retries.get(self.layer_of(label), 2)
+
+    async def _post(self, body: dict, label: str, drop: tuple[str, ...]) -> httpx.Response:
+        """POST a chat call. A 400 drops the optional settings once; a busy provider (429, 5xx) or a dropped
+        connection is tried again, up to the layer's retries, with a short pause. A timeout is not retried:
+        the request's own time budget is better spent on the rule fallback."""
+        tries = self.retries_for(label)
+        for attempt in range(tries + 1):
+            try:
+                response = await self._http.post("/chat/completions", json=body)
+                if response.status_code == 400 and any(k in body for k in drop):
+                    for key in drop:
+                        body.pop(key, None)
+                    response = await self._http.post("/chat/completions", json=body)
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise _Transient("The model is rate limited right now." if response.status_code == 429
+                                     else f"Model returned HTTP {response.status_code}.")
+                return response
+            except httpx.TimeoutException as exc:
+                raise LLMError(f"Model could not be reached ({exc.__class__.__name__}).") from exc
+            except (httpx.HTTPError, _Transient) as exc:
+                if attempt >= tries:
+                    if isinstance(exc, _Transient):
+                        raise LLMError(str(exc)) from exc
+                    raise LLMError(f"Model could not be reached ({exc.__class__.__name__}).") from exc
+                logger.info("call %s failed (%s), retry %d of %d", label, exc, attempt + 1, tries)
+                await asyncio.sleep(0.4 * (attempt + 1))
+        raise LLMError("The model could not be reached.")   # not reached
+
     async def chat_json(self, system: str, user: str, max_tokens: int = 700, temperature: float = 0.3,
                         label: str = "") -> dict:
         body = {
@@ -109,18 +152,9 @@ class LLMClient:
             "reasoning_effort": "low",
         }
         started = time.perf_counter()
-        try:
-            response = await self._http.post("/chat/completions", json=body)
-            if response.status_code == 400:
-                # Some models reject JSON mode or reasoning effort. The prompt still asks for JSON.
-                body.pop("response_format", None)
-                body.pop("reasoning_effort", None)
-                response = await self._http.post("/chat/completions", json=body)
-        except httpx.HTTPError as exc:
-            raise LLMError(f"Model could not be reached ({exc.__class__.__name__}).") from exc
+        # Some models reject JSON mode or reasoning effort; the prompt still asks for JSON.
+        response = await self._post(body, label, ("response_format", "reasoning_effort"))
         ms = int((time.perf_counter() - started) * 1000)
-        if response.status_code == 429:
-            raise LLMError("The model is rate limited right now.")
         if response.status_code >= 400:
             raise LLMError(f"Model returned HTTP {response.status_code}.")
         try:
@@ -142,15 +176,16 @@ class LLMClient:
         return extract_json(content)
 
     async def chat_contract(self, system: str, user: str, contract, max_tokens: int = 700,
-                            temperature: float = 0.3, label: str = "", retries: int = 2):
+                            temperature: float = 0.3, label: str = "", retries: int | None = None):
         """chat_json, held to a Pydantic contract. The prompt carries the contract's schema; an answer that is not
-        JSON or breaks the contract goes back with the errors, at most `retries` more times. Returns the
-        validated model. Timeouts and HTTP errors are not retried: the caller's rule fallback is faster."""
+        JSON or breaks the contract goes back with the errors, at most `retries` more times (the layer's
+        retries when not given). Returns the validated model."""
         from pydantic import ValidationError
 
         from app.contracts import errors_text, schema_text
         system = f"{system}\n\nYour answer must be one JSON object matching this JSON Schema exactly:\n{schema_text(contract)}"
         message, problem = user, ""
+        retries = self.retries_for(label) if retries is None else max(0, min(MAX_RETRIES, retries))
         for attempt in range(retries + 1):
             try:
                 data = await self.chat_json(system, message, max_tokens=max_tokens, temperature=temperature,
@@ -185,16 +220,8 @@ class LLMClient:
         body = {"model": self.model_for(label), "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
                 "reasoning_effort": "low"}
         started = time.perf_counter()
-        try:
-            response = await self._http.post("/chat/completions", json=body)
-            if response.status_code == 400:
-                body.pop("reasoning_effort", None)
-                response = await self._http.post("/chat/completions", json=body)
-        except httpx.HTTPError as exc:
-            raise LLMError(f"Model could not be reached ({exc.__class__.__name__}).") from exc
+        response = await self._post(body, label, ("reasoning_effort",))
         ms = int((time.perf_counter() - started) * 1000)
-        if response.status_code == 429:
-            raise LLMError("The model is rate limited right now.")
         if response.status_code >= 400:
             raise LLMError(f"Model returned HTTP {response.status_code}.")
         try:
@@ -209,7 +236,23 @@ class LLMClient:
     async def stream_text(self, messages: list[dict], max_tokens: int = 700, temperature: float = 0.5,
                           label: str = ""):
         """Yield the reply as it is written (server-sent events). If the provider will not stream, the whole
-        reply comes back as one piece, so callers handle both the same way."""
+        reply comes back as one piece, so callers handle both the same way. A call that fails before any text
+        arrives is tried again, up to the layer's retries; once text has reached the page it is not restarted."""
+        tries = self.retries_for(label)
+        for attempt in range(tries + 1):
+            sent = False
+            try:
+                async for piece in self._stream_once(messages, max_tokens, temperature, label):
+                    sent = True
+                    yield piece
+                return
+            except _Transient as exc:
+                if sent or attempt >= tries:
+                    raise LLMError(str(exc)) from exc
+                logger.info("stream %s failed (%s), retry %d of %d", label, exc, attempt + 1, tries)
+                await asyncio.sleep(0.4 * (attempt + 1))
+
+    async def _stream_once(self, messages: list[dict], max_tokens: int, temperature: float, label: str):
         body = {"model": self.model_for(label), "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
                 "reasoning_effort": "low", "stream": True, "stream_options": {"include_usage": True}}
         started = time.perf_counter()
@@ -221,7 +264,9 @@ class LLMClient:
                     await response.aread()
                     raise _NoStream()
                 if response.status_code == 429:
-                    raise LLMError("The model is rate limited right now.")
+                    raise _Transient("The model is rate limited right now.")
+                if response.status_code >= 500:
+                    raise _Transient(f"Model returned HTTP {response.status_code}.")
                 if response.status_code >= 400:
                     raise LLMError(f"Model returned HTTP {response.status_code}.")
                 if "text/event-stream" not in response.headers.get("content-type", ""):
@@ -265,8 +310,10 @@ class LLMClient:
             self._record({}, int((time.perf_counter() - started) * 1000), label)
             yield _THINK.sub("", text).strip()
             return
-        except httpx.HTTPError as exc:
+        except httpx.TimeoutException as exc:
             raise LLMError(f"Model could not be reached ({exc.__class__.__name__}).") from exc
+        except httpx.HTTPError as exc:
+            raise _Transient(f"Model could not be reached ({exc.__class__.__name__}).") from exc
         self._record(usage, int((time.perf_counter() - started) * 1000), label)
 
     async def aclose(self) -> None:

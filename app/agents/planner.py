@@ -336,7 +336,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         if data is None:
             fixes += 1
             contract_fixes += 1
-            if contract_fixes > 2:   # never more than two retries for a broken answer
+            if contract_fixes > retries:   # a broken answer gets the layer's retries (PLANNER_RETRIES), no more
                 yield _step("draft", label, "fallback", f"The plan format was still broken ({problem}). "
                             "Switching to the rule-based planner.", _ms(t0), "planner")
                 yield ("final", None)

@@ -34,7 +34,7 @@ def _client(settings: Settings, layer: str, model: str) -> LLMClient:
     models = dict(settings.layer_models)
     models[layer] = model
     return LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_api_key, settings.llm_timeout,
-                     models=models)
+                     models=models, retries=settings.layer_retries)
 
 
 def score_prefs(prefs: Preferences, expect: dict) -> tuple[float, list[str]]:

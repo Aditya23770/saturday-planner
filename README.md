@@ -35,9 +35,13 @@ request ──> parseUserPreferences ──> context builder ──────�
 
 1. **parseUserPreferences** reads the message, chat history and form with one model call and rules as a floor. It fills every key the planner needs (city, budget, time window, mood, interests, constraints, people, day) and decides safety, scope and intent. Rules win over the model on anything typed, so the model can't invent a city or a budget.
 2. **The context builder** fetches the weather, places and event leads in parallel, works out sunrise and sunset, and packs them into one context with the user's needs.
-3. **The planner agent** works in a ReAct loop of tagged text, so it runs on models without native tool calling. Each turn it either calls a tool (`getActivityOptions`, `getFoodOptions`, `estimateCost`, `validatePlan`) and reads the result, or hands back a final plan. It has a step cap, a deadline, a stop on repeated calls and one retry on an empty reply.
+3. **The planner agent** works in a ReAct loop of tagged text, so it runs on models without native tool calling. Each turn it either calls a tool (`getActivityOptions`, `getFoodOptions`, `estimateCost`, `validatePlan`) and reads the result, or hands back a final plan. It has a step cap, a deadline, a stop on repeated calls and a tool budget (`PLANNER_MAX_TOOLS`, 10). When the context misses something the user asked for, it can widen the map search (`findNearby`), search the web (`searchWeb`, capped by `WEB_SEARCHES_PER_PLAN` to save credits), put found places on the map (`addPlaces`) and read what a place is about (`getPlaceSummary`).
 4. **validatePlan** runs in code on every final plan: budget, time, diet, crowds, rain, opening hours, children and step-free needs. Any problem goes back to the planner to fix. If it can't, the rule-based planner builds a plan that respects every limit.
 5. **The writer agent** (`generateFinalPlan`) explains the checked plan: a summary, why each stop fits you, the trade-offs and a plan B. Its words stream onto the page as they are written. It only writes words; every price and time comes from the app.
+
+**Models, contracts and retries.** Each layer has its own model (`PREFERENCES_LLM_MODEL`, `PLANNER_LLM_MODEL`, `WRITER_LLM_MODEL`, each falling back to `LLM_MODEL`). On Together, reading the request runs on MiniMax-M3.1-Flash (0.98 on a 10-case golden set) and the planner and writer run on GLM-5.3-Flash. Each layer's output is a Pydantic contract (`RouterOut`, `ComposeOut`, `WriterOut` in `app/contracts/tool_io.py`); each prompt shows that contract with a filled-in example, and the app adds the exact JSON Schema, so the model knows the shape before it answers. A test keeps each example in step with its contract. Each layer retries a busy provider, a dropped connection or a broken answer 2 times by default and never more than 3 (`PREFERENCES_RETRIES`, `PLANNER_RETRIES`, `WRITER_RETRIES`); after that the rule-based path takes over.
+
+**Must-haves stay in.** Something the user named, like a movie, is never cut to fit the budget, and dropping it is a checked error. Interests the model guessed but the user never said are kept as optional, so they can't block a plan.
 
 The full graph of nodes and branches, with the test for each, is in [`docs/pipeline-graph.md`](docs/pipeline-graph.md).
 
@@ -99,7 +103,7 @@ The regression set ([`tests/regression/regression_cases.json`](tests/regression/
 
 ## Configuration
 
-Everything is set by environment variables, listed with defaults in [`.env.example`](.env.example): the model, token limits, how many times the model may revise, search domains and limits, timeouts, the place search radius, the rate limits, and the agent limits (`PLANNER_MAX_STEPS`, `PLANNER_MAX_TOOLS`, `PLANNER_SECONDS`, `WRITER_SECONDS`, `WRITER_MAX_TOKENS`, `TOTAL_SECONDS`). Set `KV_REST_API_URL` and `KV_REST_API_TOKEN` (an Upstash Redis store) to share rate-limit counts across serverless instances.
+Everything is set by environment variables, listed with defaults in [`.env.example`](.env.example): the model, token limits, how many times the model may revise, search domains and limits, timeouts, the place search radius, the rate limits, and the agent limits (`PLANNER_MAX_STEPS`, `PLANNER_MAX_TOOLS`, `PLANNER_SECONDS`, `WRITER_SECONDS`, `WRITER_MAX_TOKENS`, `TOTAL_SECONDS`), the model and retries for each layer, the web search budget (`WEB_SEARCHES_PER_PLAN`), what-if follow-ups (`MAX_NUDGES`) and trip length (`MAX_TRIP_DAYS`). Every key is explained in that file. Set `KV_REST_API_URL` and `KV_REST_API_TOKEN` (an Upstash Redis store) to share rate-limit counts across serverless instances.
 
 ## How I used AI tools
 
