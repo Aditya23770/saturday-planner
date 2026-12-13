@@ -69,14 +69,18 @@ class Contract(BaseModel):
 # Every interest the planner understands. The extractor must answer with these words; anything it says that
 # means the same thing is mapped here, so "temples" and "mandir" both reach the place search as "spiritual".
 INTERESTS = ("food", "music", "walks", "views", "beach", "spiritual", "art", "books", "movies", "games", "comedy",
-             "history", "shopping", "theatre", "nightlife", "wellness", "kids")
+             "history", "shopping", "theatre", "nightlife", "wellness", "adventure", "kids")
 INTEREST_ALIASES = {
     "eat": "food", "eating": "food", "dinner": "food", "lunch": "food", "brunch": "food", "breakfast": "food",
     "cafe": "food", "cafes": "food", "coffee": "food", "tea": "food", "chai": "food", "seafood": "food",
     "street food": "food", "restaurant": "food", "restaurants": "food", "dessert": "food", "snacks": "food",
     "gig": "music", "gigs": "music", "concert": "music", "concerts": "music", "live music": "music", "jazz": "music",
     "walk": "walks", "walking": "walks", "park": "walks", "parks": "walks", "nature": "walks", "garden": "walks",
-    "gardens": "walks", "lake": "walks", "trek": "walks", "trekking": "walks", "hike": "walks", "hiking": "walks",
+    "gardens": "walks", "lake": "walks", "trek": "adventure", "trekking": "adventure", "hike": "walks", "hiking": "walks",
+    "adventurous": "adventure", "scuba": "adventure", "diving": "adventure", "snorkelling": "adventure",
+    "snorkeling": "adventure", "rafting": "adventure", "paragliding": "adventure", "zipline": "adventure",
+    "zip line": "adventure", "climbing": "adventure", "bungee": "adventure", "kayaking": "adventure",
+    "surfing": "adventure", "water sports": "adventure", "skiing": "adventure", "safari": "adventure",
     "outdoors": "walks", "sunrise": "views", "sunset": "views", "viewpoint": "views", "viewpoints": "views",
     "view": "views", "scenic": "views", "hills": "views", "beaches": "beach", "sea": "beach", "coast": "beach",
     "seaside": "beach", "temple": "spiritual", "temples": "spiritual", "ghat": "spiritual", "ghats": "spiritual",
@@ -138,6 +142,7 @@ class RouterOut(Contract):
     interests: Annotated[StrList, BeforeValidator(canonical_interests), BeforeValidator(_list), BeforeValidator(_cap(8))] = []
     must_include: Annotated[list[Text(60)], BeforeValidator(_list), BeforeValidator(_cap(4))] = []
     sun_event: Annotated[Literal["sunrise", "sunset"] | None, BeforeValidator(_lower), BeforeValidator(_blank_none)] = None
+    origin: Annotated[Text(60) | None, BeforeValidator(_blank_none)] = None   # the city they travel from
     day_end: Annotated[Annotated[str, Field(max_length=60)] | None, BeforeValidator(_blank_none)] = None
     vegetarian: bool | None = None
     vegan: bool | None = None
@@ -188,9 +193,26 @@ class WriterOut(Contract):
     backup: Text(400) = ""
 
 
+class DroppedOut(Contract):
+    """A good place the planner left out because one of the user's own limits ruled it out."""
+    id: Annotated[str, Field(min_length=1, max_length=80)]
+    blocked_by: Annotated[Literal["budget", "time", "weather", "hours"], BeforeValidator(_lower)]
+    note: Text(160) = ""
+
+
+def _drop_bad(value: Any) -> Any:
+    # a dropped list is a nice-to-have: keep the rows that make sense, never fail the plan over it
+    if not isinstance(value, list):
+        return []
+    keep = [v for v in value if isinstance(v, dict) and v.get("id")
+            and str(v.get("blocked_by", "")).lower() in ("budget", "time", "weather", "hours")]
+    return keep[:3]
+
+
 class ComposeOut(Contract):
     """Model call 2: one to three plans, each a list of place ids with minutes and a reason."""
     options: Annotated[list[OptionOut], BeforeValidator(_cap(3)), Field(min_length=1)]
+    dropped: Annotated[list[DroppedOut], BeforeValidator(_drop_bad)] = []
 
     @model_validator(mode="before")
     @classmethod

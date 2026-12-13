@@ -28,7 +28,7 @@ NOMINATIM_TERMS = {"walks": "[leisure=park]", "art": "[tourism=museum]", "books"
                    "games": "[leisure=amusement_arcade]", "comedy": "[amenity=theatre]",
                    "kids": "[leisure=playground]", "spiritual": "[amenity=place_of_worship]",
                    "beach": "[natural=beach]", "views": "[tourism=viewpoint]", "nightlife": "[amenity=bar]",
-                   "wellness": "[leisure=spa]"}
+                   "wellness": "[leisure=spa]", "adventure": "[sport=climbing]"}
 CURATED_PATH = Path(__file__).resolve().parent.parent / "data" / "curated.json"
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
 CACHE_SECONDS = 6 * 3600
@@ -53,13 +53,16 @@ ACTIVITY_QUERIES = {
     "nightlife": [('["amenity"~"^(bar|pub|nightclub|biergarten)$"]["name"]', "pub", 25),
                   ('["live_music"="yes"]["name"]', "live_music_bar", 15)],
     "wellness": [('["leisure"="spa"]["name"]', "spa", 10), ('["shop"="massage"]["name"]', "spa", 10)],
+    "adventure": [('["sport"~"^(climbing|scuba_diving|surfing|canoe|kayak|paragliding|free_flying|karting|rafting)$"]["name"]', "adventure", 12),
+                  ('["shop"="scuba_diving"]["name"]', "adventure", 6), ('["leisure"="water_park"]["name"]', "water_park", 4),
+                  ('["natural"="peak"]["name"]', "peak", 6)],
     "shopping": [('["amenity"="marketplace"]["name"]', "market", 15), ('["shop"="mall"]["name"]', "mall", 10)],
     "kids": [('["leisure"="playground"]["name"]', "playground", 15), ('["tourism"~"^(zoo|aquarium|theme_park)$"]["name"]', "zoo", 10),
              ('["leisure"="water_park"]["name"]', "water_park", 5)],
 }
 ADULTS_ONLY = {"pub", "live_music_bar"}
 # the kind of place a stop is, so a show gets the time a show takes: a film runs over two hours with ads
-MIN_MINUTES = {"cinema": 140, "theatre": 100, "comedy": 80, "music_venue": 90, "live_music_bar": 75, "event": 90,
+MIN_MINUTES = {"adventure": 90, "cinema": 140, "theatre": 100, "comedy": 80, "music_venue": 90, "live_music_bar": 75, "event": 90,
                "beach": 45, "zoo": 75, "water_park": 120, "museum": 45}
 CROWDED_CATEGORIES = {"mall", "market", "arcade", "cinema"}
 
@@ -105,6 +108,9 @@ def _category(tags: dict) -> str:
         return "peak"
     if leisure == "spa" or tags.get("shop") == "massage":
         return "spa"
+    if tags.get("shop") == "scuba_diving" or str(tags.get("sport", "")).split(";")[0] in (
+            "climbing", "scuba_diving", "surfing", "canoe", "kayak", "paragliding", "free_flying", "karting", "rafting"):
+        return "adventure"
     if amenity in mapping:
         return mapping[amenity]
     if tourism in ("museum", "gallery", "viewpoint"):

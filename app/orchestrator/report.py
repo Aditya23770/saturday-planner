@@ -14,7 +14,7 @@ MUST_CHECK = {
     "the ghats": ("spiritual", {"ghat"}), "the beach": ("beach", {"beach"}), "a movie": ("movies", {"cinema"}),
     "live music": ("music", None), "a comedy show": ("comedy", None), "a stage show": ("theatre", {"theatre"}),
     "a museum": ("art", {"museum"}), "a fort": ("history", None), "street food": ("food", None),
-    "seafood": ("food", None), "tea": ("food", {"cafe"}), "a trek": ("views", None),
+    "seafood": ("food", None), "tea": ("food", {"cafe"}), "a trek": ("adventure", {"adventure", "peak"}),
     "the sunrise": ("views", {"viewpoint", "peak", "beach", "ghat", "park", "lake"}),
     "the sunset": ("views", {"viewpoint", "peak", "beach", "ghat", "park", "lake"}),
 }

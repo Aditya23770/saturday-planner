@@ -259,6 +259,8 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
     if kit is None:
         context += "\nOnly getActivityOptions, getFoodOptions, estimateCost and validatePlan are available now."
     context += f"\nOptions to make: {n}. Tool calls you may use: {max_tools}."
+    if kit is not None and kit.searches_left:
+        context += f" Web searches you may use: {kit.searches_left}."
     system = (persona + "\n\n" if persona else "") + SYSTEM
     messages = [{"role": "system", "content": system}, {"role": "user", "content": context}]
     deadline = deadline or (time.perf_counter() + 30)

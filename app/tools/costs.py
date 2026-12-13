@@ -41,6 +41,7 @@ CATEGORY = {
     "beach": (0, 0, 75, False),
     "peak": (0, 0, 90, False),
     "spa": (1500, 60, 90, True),
+    "adventure": (1800, 25, 150, False),
     "event": (500, 25, 120, True),
 }
 

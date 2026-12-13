@@ -17,6 +17,7 @@ Who and when
 "start_time": "HH:MM" 24h only when they said when to start ("from 4pm", "at 7") or null; "back by noon" is not a start time,
 "hours": how many hours they have, or null ("2 hours from 5pm" is 2; "from 7pm for 5 hours" is 5),
 "sun_event": "sunrise" when they want to catch the sunrise, "sunset" when they want the sunset, else null,
+"origin": the city they are travelling from for a trip away, only when they say it ("a week in Bali from Delhi", "I live in Pune"), else null,
 "city": string or null, "budget": number or null (the total for everyone), "currency": ISO code or null,
 
 What they want
@@ -26,7 +27,7 @@ What they want
   views (sunrise or sunset points, viewpoints, hilltops), beach (beaches, sea fronts, promenades), spiritual (temples, ghats, aarti,
   churches, mosques, dargahs, gurudwaras, monasteries), art (museums, galleries), books, movies (a film at a cinema),
   games (board games, arcades, bowling), comedy (stand-up, improv), history (forts, palaces, monuments, old quarters),
-  shopping (markets, malls), theatre (a stage play, drama or musical), nightlife (pubs, bars, clubs), wellness (spa, yoga), kids.
+  shopping (markets, malls), theatre (a stage play, drama or musical), nightlife (pubs, bars, clubs), wellness (spa, yoga), adventure (treks, diving, snorkelling, rafting, paragliding, climbing, zip lines, safaris, water sports), kids.
   "Movie theatre" or "a movie in a theatre" is movies, not theatre. "Play area" is kids, not theatre. A live show with a band is music,
 "must_include": up to 4 concrete things they asked to have in the plan, a few words each, as they would say them ("a movie",
   "evening aarti at the ghats", "the beach at sunset", "a seafood dinner", "live music", "tea at a local stall"); [] when nothing specific,

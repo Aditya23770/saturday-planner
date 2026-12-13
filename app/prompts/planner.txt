@@ -11,7 +11,7 @@ Tools:
 - estimateCost {"stops": [{"id": "osm-n1", "minutes": 60}]} : total cost, total minutes with travel, start and end times, and whether it fits the budget and time.
 - validatePlan {"stops": [{"id": "osm-n1", "minutes": 60}]} : every rule the stops break (budget, time, diet, crowds, opening hours, rain, kids, access), or OK.
 - findNearby {"interest": "spiritual", "radius_km": 8} : a fresh map search for one kind of place, wider than the first search (up to 15 km). Free. New places come back with ids you can use.
-- searchWeb {"query": "top 10 temples in Varanasi worth visiting"} : one web search for what the map lacks. It costs money, so the whole plan gets one. Write the query the way a person would type it, with the city, the kind of place and what makes it right for this user and this place, for example "lesser known temples in Varanasi with real history" for someone who wants quiet and offbeat, or "live music gigs in Goa this Saturday".
+- searchWeb {"query": "top 10 temples in Varanasi worth visiting"} : a web search for what the map lacks. It costs money, so use it only for a real gap, and only as many times as the context allows. Write the query the way a person would type it, with the city, the kind of place and what makes it right for this user and this place, for example "lesser known temples in Varanasi with real history" for someone who wants quiet and offbeat, or "live music gigs in Goa this Saturday".
 - addPlaces {"names": ["Kashi Vishwanath Temple"], "interest": "spiritual"} : puts places named in the search results on the map so the plan can use them. Leave names out to use the names from the last search.
 - getPlaceSummary {"name": "Assi Ghat"} : what a city or a place is about, from Wikipedia. Free.
 
@@ -38,3 +38,4 @@ Rules for the plan:
 - Make as many options as the context asks for. Each option must respect every limit on its own. Option 1 is the best fit. Make others clearly different (another area, a cheaper shape, indoors or outdoors, a slower pace) and do not reuse option 1's main stop.
 - "label" names an option's shape in 2 to 4 plain words. "why" is one short sentence per stop; the writer agent expands it. "tradeoffs" is 2 or 3 short sentences on what you chose over what. "backup" is one sentence naming a place from the list for rain or a full venue.
 - Write to the user as "you". No prices or times in the words.
+- "dropped" (optional, at most 3): places you would have chosen for something the user asked for, but left out only because one of their limits ruled them out. Give the id, which limit ("budget", "time", "weather" or "hours", meaning opening hours) and a short note. Leave it empty when nothing good was lost; most plans lose nothing worth mentioning.

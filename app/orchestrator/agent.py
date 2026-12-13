@@ -21,12 +21,13 @@ import httpx
 from app import prompts
 from app.agents import planner as planner_agent
 from app.agents import writer as writer_agent
-from app.contracts import Candidate, PickOut, Plan, PlanRequest, Preferences
+from app.contracts import Candidate, JourneyInfo, PickOut, Plan, PlanRequest, Preferences
 from app.core.config import Settings
 from app.core.llm import LLMClient, LLMError
 from app.tools import events as events_tool
 from app.orchestrator import report as report_tool
-from app.tools import explore, geo, getaways, places, planning, sun, weather
+from app.tools import explore, geo, getaways, places, planning, sun, travel, weather
+from app.tools import nudges as nudge_tool
 from app.tools import moods as mood_tool
 from app.tools.geo import KNOWN_CITIES, canonical_city
 from app.tools.preferences import (
@@ -260,11 +261,40 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     async def get_persona():
         return await explore.place_summary(city, http, timeout=min(6.0, settings.places_timeout_s))
 
+    # a trip away: how to get here from the home city, door to door, by the nearest airport, station or bus stand
+    origin = canonical_city(prefs.origin) if prefs.origin and not is_edit else ""
+    far_away = (req.lat is not None and req.lon is not None and not loc.get("near_you")
+                and geo.haversine_km((req.lat, req.lon), (loc["lat"], loc["lon"])) > 150)
+    if not origin and far_away and not is_edit:   # you shared where you are, and it is far from here
+        origin = geo.nearest_city(req.lat, req.lon, 80) or "your location"
+    if origin and origin.lower() != city.lower():
+        labels["travel"] = (f"Comparing ways to get here from {origin}", "getTravelOptions")
+    elif prefs.days >= 2 and not is_edit and re.search(r"\b(trip|travel|visit|holiday|vacation|fly|flight)", req.text, re.I):
+        prefs.assumptions.append("Tell me where you're travelling from and I'll add the best way to get here.")
+
+    async def get_travel():
+        if origin == "your location":
+            o = {"lat": req.lat, "lon": req.lon}
+        else:
+            o = await geo.geocode(origin, http)
+        if not o:
+            return None
+        home = (o["lat"], o["lon"])
+        if req.lat is not None and req.lon is not None and geo.haversine_km((req.lat, req.lon), home) <= 80:
+            home = (req.lat, req.lon)   # start from where you are, not the city centre
+        here = (loc["lat"], loc["lon"])
+        if geo.haversine_km(home, here) < 80:
+            return None
+        hubs_from, hubs_to = await asyncio.gather(travel.find_hubs(home, http), travel.find_hubs(here, http))
+        return travel.options(origin, city, home, here, prefs.currency, prefs.people, hubs_from, hubs_to,
+                              prefer=prefs.travel_mode)
+
     for key, (label, tool) in labels.items():
         yield step(key, label, "running", tool=tool)
     t0 = time.perf_counter()
     tasks = {asyncio.create_task(_named(k, f)): k for k, f in
-             (("weather", get_weather), ("places", get_places), ("events", get_events), ("persona", get_persona))}
+             (("weather", get_weather), ("places", get_places), ("events", get_events), ("persona", get_persona))
+             + ((("travel", get_travel),) if "travel" in labels else ())}
     results: dict[str, object] = {}
     pending = set(tasks)
     deadline = time.perf_counter() + max(settings.places_timeout_s, settings.events_soft_deadline_s) + 1
@@ -281,13 +311,17 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 fallback = {"weather": "Forecast unavailable; the plan keeps an indoor backup.",
                             "places": "OpenStreetMap did not answer in time; using a fallback list.",
                             "events": "Event search unavailable; planning with mapped places only.",
-                            "persona": "No summary of the place found; planning from what you asked."}[key]
+                            "persona": "No summary of the place found; planning from what you asked.",
+                            "travel": "Could not compare the ways to get here; the plan covers the trip itself."}[key]
                 yield step(key, label, "fallback", f"{fallback} ({reason(value)})", ms, tool)
             elif key == "weather":
                 yield step(key, label, "done", f"Forecast for {value['date']} loaded" if "date" in value
                            else f"Forecast for {len(value)} days loaded", ms, tool)
             elif key == "places":
                 yield step(key, label, "done", f"{len(value)} places nearby", ms, tool)
+            elif key == "travel":
+                yield step(key, label, "done" if value else "skipped",
+                           value.why[:160] if value else "Close enough that no long journey is needed", ms, tool)
             elif key == "persona":
                 known = ", ".join(value.get("known_for") or []) if isinstance(value, dict) else ""
                 yield step(key, label, "done" if known else "skipped",
@@ -375,7 +409,19 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     # code checker holds to every limit.
     plan: Plan | None = None
     data = None
-    want = 1 if is_edit or long_stay else 3
+    want = 1 if is_edit or long_stay else settings.plan_options
+    journey = results.get("travel") if isinstance(results.get("travel"), JourneyInfo) else None
+    nights = max(0, prefs.days - 1) if journey else 0
+    stay_kind = travel.tier(trip_total / max(1, prefs.days), prefs.currency)
+    if journey:   # the journey and the nights come out of the budget first; the days share what is left
+        rooms = -(-max(1, prefs.people) // 2)
+        stay_guess = travel.night_price(stay_kind, prefs.currency) * rooms * nights
+        left = trip_total - journey.round_trip_total - stay_guess
+        if left < trip_total * 0.2:
+            prefs.assumptions.append(f"Getting there and the stay take most of the {fmt_money(trip_total, prefs.currency)}"
+                                     f" budget, so the days are kept cheap.")
+            left = trip_total * 0.2
+        prefs.budget = round(left / max(1, prefs.days), 2)
     info = results.get("persona") if isinstance(results.get("persona"), dict) else {}
     place_persona = explore.persona_line(city, info)
     log = [("geocodeCity", "near you" if loc.get("near_you") else f"{city} centre"),
@@ -392,8 +438,10 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         yield step("coverage", "Checking nothing is missing", "done", "Every interest has a place", None,
                    "checkCoverage")
     kit = explore.Kit(http=http, city=city, lat=loc["lat"], lon=loc["lon"], currency=prefs.currency,
-                      firecrawl_key=settings.firecrawl_api_key, searches_left=1 if missing else 0,
-                      timeout=min(8.0, settings.events_timeout_s))
+                      firecrawl_key=settings.firecrawl_api_key,
+                      searches_left=settings.web_searches_per_plan if missing else 0,
+                      results=settings.web_results_per_search, adds_left=settings.add_places_per_plan,
+                      nearby_km=settings.nearby_max_km, timeout=min(8.0, settings.events_timeout_s))
     if llm is not None:
         deadline = min(started + settings.total_seconds - settings.writer_seconds,
                        time.perf_counter() + settings.planner_seconds)
@@ -465,12 +513,32 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             plan.label = "Best fit"
     for option in options:   # what Swap offers on each stop; re-timed later with no model call
         planning.attach_alternatives(option, candidates, prefs, wx, city)
-    total = trip_total if long_stay else prefs.budget
+    if journey:
+        t0 = time.perf_counter()
+        stay = None
+        if nights:
+            yield step("stay", "Finding a place to stay near the plan", "running", tool="getStays")
+            pts = [(s.place.lat, s.place.lon) for d in [plan] + plan.extra_days for s in d.stops
+                   if s.place and s.place.lat is not None]
+            centre = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)) if pts else (loc["lat"], loc["lon"])
+            stay = await travel.find_stay(centre, stay_kind, prefs.currency, nights, prefs.people, http)
+            yield step("stay", "Finding a place to stay near the plan", "done" if stay else "skipped",
+                       f"{stay.name}, {stay.km_to_stops} km from the stops" if stay else "No stay found on the map nearby",
+                       _ms(t0), "getStays")
+        plan.journey, plan.stay = journey, stay
+        plan.sources.append("Travel times and fares are typical estimates, worked out from the distance")
+    total = trip_total if long_stay or journey else prefs.budget
+    follow_ups = nudge_tool.build(plan, prefs, candidates, by_id, wx, budget_total=total,
+                                  trip_text=req.text if journey else "",
+                                  dropped=(data or {}).get("dropped") if not is_edit else None,
+                                  limit=settings.max_nudges)
     yield {"type": "plan", "plan": plan.model_dump(), "options": [o.model_dump() for o in options],
+           "nudges": follow_ups,
            "assumptions": prefs.assumptions,
            "prefs": prefs.model_dump(exclude={"search_queries", "web_pages", "assumptions"}) | {"assumptions": prefs.assumptions},
            "budget": total, "currency": prefs.currency, "hours": prefs.hours, "days": 1 + len(plan.extra_days) if long_stay else 1,
-           "budget_text": fmt_money(total, prefs.currency) + (f" across {prefs.days} days" if long_stay else ""),
+           "budget_text": fmt_money(total, prefs.currency) + (f" across {prefs.days} days" if long_stay else "")
+                          + (" with travel" if journey else ""),
            "edited": is_edit,
            "note": route.left_out if route.scope == "partial" else ""}
 

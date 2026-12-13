@@ -35,6 +35,7 @@ INTEREST_CATEGORIES = {
     "views": {"viewpoint", "peak"},
     "nightlife": {"pub", "live_music_bar"},
     "wellness": {"spa"},
+    "adventure": {"adventure", "peak", "water_park"},
 }
 MIN_STOP = 25
 RIDE_SEATS = 3  # people who share one ride

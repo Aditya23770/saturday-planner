@@ -8,14 +8,14 @@ import os
 from dataclasses import dataclass
 
 
-def _int(name: str, default: int) -> int:
+def env_int(name: str, default: int) -> int:
     try:
         return int(os.getenv(name, "") or default)
     except ValueError:
         return default
 
 
-def _float(name: str, default: float) -> float:
+def env_float(name: str, default: float) -> float:
     try:
         return float(os.getenv(name, "") or default)
     except ValueError:
@@ -37,6 +37,14 @@ class Settings:
     max_revisions: int
     planner_max_steps: int
     planner_max_tools: int
+    preferences_max_tools: int
+    writer_max_tools: int
+    web_searches_per_plan: int
+    web_results_per_search: int
+    add_places_per_plan: int
+    nearby_max_km: float
+    plan_options: int
+    max_nudges: int
     planner_seconds: float
     writer_seconds: float
     writer_max_tokens: int
@@ -50,6 +58,12 @@ class Settings:
     events_soft_deadline_s: float
     rate_limit_per_minute: int
     rate_limit_per_day: int
+
+    @property
+    def layer_tool_caps(self) -> dict[str, int]:
+        """The most tool calls each layer may make in one request. A ceiling, not a target."""
+        return {"preferences": self.preferences_max_tools, "planner": self.planner_max_tools,
+                "writer": self.writer_max_tools}
 
     @property
     def layer_models(self) -> dict[str, str]:
@@ -71,23 +85,31 @@ def load_settings() -> Settings:
         planner_model=os.getenv("PLANNER_LLM_MODEL", "").strip(),
         writer_model=os.getenv("WRITER_LLM_MODEL", "").strip(),
         llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
-        llm_timeout=_float("LLM_TIMEOUT_SECONDS", 25),
-        router_max_tokens=_int("LLM_MAX_TOKENS_ROUTER", 700),
-        compose_max_tokens=_int("LLM_MAX_TOKENS_COMPOSE", 1800),
-        max_revisions=_int("MAX_REVISIONS", 2),
-        planner_max_steps=_int("PLANNER_MAX_STEPS", 11),
-        planner_max_tools=_int("PLANNER_MAX_TOOLS", 8),
-        planner_seconds=_float("PLANNER_SECONDS", 32),
-        writer_seconds=_float("WRITER_SECONDS", 12),
-        writer_max_tokens=_int("WRITER_MAX_TOKENS", 1400),
-        total_seconds=_float("TOTAL_SECONDS", 55),
-        history_window=_int("HISTORY_WINDOW", 2),
+        llm_timeout=env_float("LLM_TIMEOUT_SECONDS", 25),
+        router_max_tokens=env_int("LLM_MAX_TOKENS_ROUTER", 700),
+        compose_max_tokens=env_int("LLM_MAX_TOKENS_COMPOSE", 1800),
+        max_revisions=env_int("MAX_REVISIONS", 2),
+        planner_max_steps=env_int("PLANNER_MAX_STEPS", 13),
+        planner_max_tools=env_int("PLANNER_MAX_TOOLS", 10),
+        preferences_max_tools=env_int("PREFERENCES_MAX_TOOLS", 10),
+        writer_max_tools=env_int("WRITER_MAX_TOOLS", 10),
+        web_searches_per_plan=env_int("WEB_SEARCHES_PER_PLAN", 3),
+        web_results_per_search=env_int("WEB_RESULTS_PER_SEARCH", 2),
+        add_places_per_plan=env_int("ADD_PLACES_PER_PLAN", 5),
+        nearby_max_km=env_float("NEARBY_MAX_KM", 15),
+        plan_options=max(1, min(3, env_int("PLAN_OPTIONS", 3))),
+        max_nudges=max(0, min(3, env_int("MAX_NUDGES", 2))),
+        planner_seconds=env_float("PLANNER_SECONDS", 32),
+        writer_seconds=env_float("WRITER_SECONDS", 12),
+        writer_max_tokens=env_int("WRITER_MAX_TOKENS", 1400),
+        total_seconds=env_float("TOTAL_SECONDS", 55),
+        history_window=env_int("HISTORY_WINDOW", 3),
         search_api_key=os.getenv("SEARCH_API_KEY", "").strip(),
         firecrawl_api_key=os.getenv("FIRECRAWL_API_KEY", "").strip(),
-        places_radius_m=_int("PLACES_RADIUS_M", 3500),
-        places_timeout_s=_float("PLACES_TIMEOUT_S", 9),
-        events_timeout_s=_float("EVENTS_TIMEOUT_S", 14),
-        events_soft_deadline_s=_float("EVENTS_SOFT_DEADLINE_S", 11),
-        rate_limit_per_minute=_int("RATE_LIMIT_PER_MINUTE", 10),
-        rate_limit_per_day=_int("RATE_LIMIT_PER_DAY", 100),
+        places_radius_m=env_int("PLACES_RADIUS_M", 3500),
+        places_timeout_s=env_float("PLACES_TIMEOUT_S", 9),
+        events_timeout_s=env_float("EVENTS_TIMEOUT_S", 14),
+        events_soft_deadline_s=env_float("EVENTS_SOFT_DEADLINE_S", 11),
+        rate_limit_per_minute=env_int("RATE_LIMIT_PER_MINUTE", 10),
+        rate_limit_per_day=env_int("RATE_LIMIT_PER_DAY", 100),
     )

@@ -80,6 +80,8 @@ class Preferences(BaseModel):
     end_by: str = ""             # HH:MM they must be done by ("back by noon"), when they said one
     must_include: list[str] = Field(default_factory=list)  # concrete things they asked for: "a movie", "evening aarti"
     sun_event: str = ""          # "sunrise" or "sunset" when they want to catch one
+    origin: str = ""             # the home city they travel from, for a trip away ("from Delhi")
+    travel_mode: str = ""       # flight, train, bus or car, when they chose how to get there
 
 
 class Question(BaseModel):
@@ -156,6 +158,52 @@ class TripInfo(BaseModel):
     note: str = ""
 
 
+class TravelOption(BaseModel):
+    """One way to get there, door to door. Fares are per person, one way, typical (not live)."""
+
+    mode: Literal["flight", "train", "bus", "car"]
+    minutes: int = 0             # door to door
+    main_minutes: int = 0        # hub to hub
+    to_hub_minutes: int = 0      # home to the airport, station or bus stand
+    from_hub_minutes: int = 0    # the far hub to the destination
+    from_hub: str = ""
+    to_hub: str = ""
+    fare_low: float = 0
+    fare_high: float = 0
+
+
+class JourneyInfo(TravelOption):
+    """Getting from the home city to a trip's destination: the best way and the next best."""
+
+    mode: Literal["flight", "train", "bus", "car"] = "car"
+    origin: str = ""
+    destination: str = ""
+    km: int = 0
+    round_trip_total: float = 0  # there and back, for the whole group
+    source: Literal["estimate", "web search"] = "estimate"
+    international: bool = False
+    others: list[TravelOption] = Field(default_factory=list)
+    why: str = ""
+    note: str = ""
+
+
+class StayInfo(BaseModel):
+    """Where to sleep on a trip away: near the middle of the plan's stops. Prices are typical."""
+
+    name: str
+    kind: str = "hotel"
+    area: str = ""
+    lat: float | None = None
+    lon: float | None = None
+    km_to_stops: float = 0
+    per_night: float = 0         # all rooms for the group
+    nights: int = 0
+    total: float = 0
+    url: str = ""
+    source: str = "OpenStreetMap"
+    note: str = ""
+
+
 class Plan(BaseModel):
     label: str = ""           # what sets this option apart: "Easy and close", "Nandi Hills day trip"
     title: str = ""
@@ -174,6 +222,8 @@ class Plan(BaseModel):
     leave_by: str = ""        # HH:MM to leave home, when we know where home is
     first_leg_min: int = 0
     trip: TripInfo | None = None
+    journey: JourneyInfo | None = None   # getting there from the home city, for a trip away
+    stay: StayInfo | None = None         # where to stay, for a trip away
     extra_days: list["Plan"] = Field(default_factory=list)   # day two of a weekend away
 
 

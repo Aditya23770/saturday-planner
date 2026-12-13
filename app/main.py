@@ -73,6 +73,7 @@ async def health() -> dict:
     settings = load_settings()
     return {"ok": True, "app": settings.app_name, "model_configured": settings.llm_ready, "model": settings.llm_model or None,
             "models": settings.layer_models if settings.llm_ready else None,
+            "tool_caps": settings.layer_tool_caps,
             "event_search": "firecrawl" if settings.firecrawl_api_key else
             "tavily" if settings.search_api_key else "keyless"}
 

@@ -258,3 +258,6 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
 .writing { animation: ink 1.2s ease-out; }
 @keyframes ink { from { opacity: .55; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .writing { animation: none; } }
+.whatif { margin: 16px 0 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.whatif-title { margin: 0; width: 100%; font-size: .92rem; color: var(--muted); }
+.whatif-pill { text-align: left; white-space: normal; }

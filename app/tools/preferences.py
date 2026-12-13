@@ -12,11 +12,12 @@ from datetime import date, timedelta
 
 from app import prompts
 from app.contracts import PlanRequest, Preferences, Question, Route, RouterOut
+from app.core.config import env_float, env_int
 from app.core.llm import LLMClient, LLMError
 from app.tools.geo import KNOWN_CITIES, canonical_city
 
 DEFAULT_BUDGET = {"INR": 2000.0, "USD": 80.0, "EUR": 70.0, "GBP": 60.0}
-DEFAULT_HOURS = 4.0
+DEFAULT_HOURS = env_float("DEFAULT_HOURS", 4.0)
 
 # Words that mean each interest in a message. A word ending in "$" must end there ("tea$" is not "team").
 # The interest names are the vocabulary in app/contracts (INTERESTS); places.py maps each one to map searches.
@@ -41,6 +42,8 @@ INTEREST_WORDS = {
     "theatre": ["theatre", "theater", "stage play", "a play$", "drama", "musical", "natak"],
     "nightlife": ["pub$", "pubs$", "bar$", "bars$", "nightlife", "night out", "drinks", "brewery", "club$", "clubbing"],
     "wellness": ["spa$", "massage", "yoga", "wellness", "sauna"],
+    "adventure": ["adventure", "trek", "scuba", "diving", "snorkel", "rafting", "paraglid", "zip line", "zipline",
+                  "climbing", "bungee", "kayak", "surfing", "water sport", "skiing", "safari", "atv"],
 }
 # phrases that name one concrete thing to put in the plan; the planner must cover each with a stop
 MUST_PHRASES = [
@@ -76,6 +79,48 @@ def find_musts(low: str) -> list[str]:
     if "a movie" in musts and "a stage show" in musts and not re.search(r"\b(stage|drama|musical|a play)\b", low):
         musts.remove("a stage show")
     return list(dict.fromkeys(musts))[:4]
+
+
+_NOT_PLACES = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "today", "tomorrow",
+               "morning", "evening", "afternoon", "night", "noon", "next", "this", "my", "our", "the", "home", "work",
+               "office", "january", "february", "march", "april", "may", "june", "july", "august", "september",
+               "october", "november", "december"}
+
+
+_MODE = [("flight", r"\b(by (?:air|flight|plane)|fly(?:ing)?|take a flight)\b"),
+         ("train", r"\b(by (?:the )?train|take the train|going by train|by rail)\b"),
+         ("bus", r"\b(by (?:the )?bus|take the bus|going by bus)\b"),
+         ("car", r"\b(by car|by road|drive|driving|road trip)\b")]
+
+
+def find_mode(text: str) -> str:
+    """How they want to get there, when they said: flight, train, bus or car."""
+    low = (text or "").lower()
+    for mode, pattern in _MODE:
+        if re.search(pattern, low):
+            return mode
+    return ""
+
+
+def find_origin(text: str, city: str = "") -> str:
+    """The home city of a trip away: "a week in Bali from Delhi", "flying out of Mumbai", "I live in Pune"."""
+    for pattern in (r"\b(?:from|out of|leaving|starting from|travell?ing from|based in|i live in|i'm in|i am in)\s+"
+                    r"([A-Z][A-Za-z]+(?:\s[A-Z][A-Za-z]+){0,2})",):
+        for m in re.finditer(pattern, text, re.I):
+            name = m.group(1).strip()
+            words = name.split()
+            words = words[:1] + [w for w in words[1:2] if w[0].isupper()] + (
+                [w for w in words[2:3] if w[0].isupper()] if len(words) > 2 and words[1][0].isupper() else [])
+            while words and words[-1].lower() in _NOT_PLACES:
+                words.pop()
+            if not words or words[0].lower() in _NOT_PLACES:
+                continue
+            found = canonical_city(" ".join(words))
+            if not words[0][0].isupper() and found not in KNOWN_CITIES:
+                continue   # "away from crowds" is not a city; "from delhi" is
+            if found.lower() != (city or "").lower():
+                return found[:60]
+    return ""
 
 
 def find_sun_event(low: str) -> str:
@@ -207,7 +252,7 @@ def parse_budget(text: str) -> tuple[float | None, str | None]:
 
 _COUNT = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
           "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "couple of": 2, "few": 3}
-MAX_DAYS = 14
+MAX_DAYS = max(1, min(14, env_int("MAX_TRIP_DAYS", 14)))   # the contract holds days to 14
 
 
 def parse_days(text: str, cap: bool = True) -> int | None:
@@ -535,6 +580,13 @@ def _people(answer: str | None, text: str, model, occasion: str, base: int | Non
     return max(1, min(20, from_answer or parse_people(text) or model_n or pair or base or 1))
 
 
+def _origin(model_value, text: str, city: str, before: str) -> str:
+    """Where a trip starts: the model's reading, else what the text says, else the plan on screen's."""
+    found = canonical_city(str(model_value)) if model_value else ""
+    found = found or (str(model_value).strip()[:60] if model_value else "") or find_origin(text, city) or before
+    return "" if found.lower() == (city or "").lower() else found
+
+
 def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
           base: Preferences | None = None) -> tuple[Preferences, list[Question]]:
     """Answers > form fields > model > rules > the plan on screen (for edits) > defaults."""
@@ -656,6 +708,8 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
               or (m.get("trip") if m.get("trip") in ("city", "day_trip", "weekend") else "") or (b.trip if base else "")),
         must_include=musts,
         sun_event=sun_event,
+        origin=_origin(m.get("origin"), req.text, city, b.origin if base else ""),
+        travel_mode=find_mode(req.text) or (b.travel_mode if base else ""),
     )
     given_start = bool(prefs.start_time)   # said by them, the form or the model; not worked back from an end time
     if prefs.kids and "kids" not in prefs.interests:

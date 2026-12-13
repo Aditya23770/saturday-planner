@@ -35,7 +35,8 @@ CACHE_SECONDS = 24 * 3600
 KIND_CATEGORY = {"spiritual": "worship", "beach": "beach", "views": "viewpoint", "history": "heritage",
                  "art": "museum", "music": "music_venue", "comedy": "comedy", "theatre": "theatre",
                  "movies": "cinema", "walks": "park", "shopping": "market", "books": "bookshop",
-                 "games": "arcade", "kids": "playground", "nightlife": "pub", "wellness": "spa", "food": "restaurant"}
+                 "games": "arcade", "kids": "playground", "nightlife": "pub", "wellness": "spa", "food": "restaurant",
+                 "adventure": "adventure"}
 # what a city's summary says it is known for, read as interests (the place persona)
 KNOWN_FOR = {
     "spiritual": r"\b(temples?|ghats?|pilgrim\w*|holy|sacred|shrines?|mosques?|churches|cathedral|monaster\w*|aarti)\b",
@@ -61,7 +62,9 @@ class Kit:
     currency: str
     firecrawl_key: str = ""
     searches_left: int = 1            # web searches (credits) left for this request
-    adds_left: int = 4                # places addPlaces may still look up (Nominatim asks for 1 a second)
+    results: int = 2                  # pages read per web search
+    nearby_km: float = 15             # widest findNearby search
+    adds_left: int = 5                # places addPlaces may still look up (Nominatim asks for 1 a second)
     timeout: float = 8.0
     found_names: list[str] = field(default_factory=list)   # names the last searchWeb turned up
     last_kind: str = ""
@@ -138,7 +141,7 @@ async def search_web(kit: Kit, query: str) -> dict:
     if not kit.firecrawl_key:
         return {"error": "Web search is not set up here; use findNearby instead."}
     if kit.searches_left <= 0:
-        return {"error": "No web search is left for this plan (there is one, and only when something is missing). Plan with what you have."}
+        return {"error": "No web search is left for this plan (they are kept for gaps, and the limit is used). Plan with what you have."}
     query = re.sub(r"\s+", " ", str(query or "")).strip()[:160]
     if not query:
         return {"error": "Give a query, written the way a person would search."}
@@ -151,7 +154,7 @@ async def search_web(kit: Kit, query: str) -> dict:
         from app.tools.events import excerpt
         r = await kit.http.post("https://api.firecrawl.dev/v2/search",
                                 headers={"Authorization": f"Bearer {kit.firecrawl_key}"},
-                                json={"query": query, "limit": 2, "sources": ["web"],
+                                json={"query": query, "limit": max(1, min(5, kit.results)), "sources": ["web"],
                                       "scrapeOptions": {"formats": ["markdown"], "onlyMainContent": True}},
                                 timeout=kit.timeout)
         r.raise_for_status()
@@ -216,6 +219,6 @@ async def find_nearby(kit: Kit, kind: str, radius_km: float, vegetarian: bool, k
     """A fresh OpenStreetMap search for one kind of place, up to 15 km out."""
     from app.tools import places
     from app.tools.planning import covers
-    radius = int(max(2, min(float(radius_km or 8), 15)) * 1000)
+    radius = int(max(2, min(float(radius_km or 8), kit.nearby_km)) * 1000)
     found = await places.osm_places(kit.lat, kit.lon, [kind], vegetarian, kit.currency, kit.http, radius, kit.timeout)
     return [c for c in found if covers(c, kind) and c.id not in known][:12]
