@@ -97,6 +97,7 @@ def parse_turn(text: str) -> Turn:
 
 
 _trace = logging.getLogger("saunter.trace")
+logger = logging.getLogger(__name__)
 
 
 def _step(sid: str, label: str, status: str, detail: str = "", ms: int | None = None, tool: str = "") -> dict:
@@ -405,15 +406,35 @@ class Toolbox:
         if fn is None:
             names = self._offered()
             return f"There is no tool called {name}. Tools: {', '.join(names)}."
+        args = {k: v for k, v in (args or {}).items() if isinstance(k, str)}
+        known = _arguments(fn)
+        unused = [k for k in args if k not in known]
+        if unused:
+            logger.warning("planner sent %s unknown arguments %s", name, unused)
         try:
-            result = fn(**{k: v for k, v in (args or {}).items() if isinstance(k, str)})
+            result = fn(**args)
             if inspect.isawaitable(result):
                 result = await asyncio.wait_for(result, timeout=max(1.0, seconds))
+            if unused:
+                # tell the model, so it fixes the name on its next call instead of planning without that argument
+                result = (f"{result}\nNote: {name} has no argument {', '.join(repr(k) for k in unused)}, so it was not "
+                          f"used. {name} takes: {', '.join(sorted(known))}.")
             return result
         except asyncio.TimeoutError:
             return f"{name} took too long. Plan with what you have."
         except Exception as exc:   # a tool must never crash the loop: tell the model and go on
             return f"{name} failed ({exc.__class__.__name__}). Try other arguments or send <final>."
+
+
+# arguments a tool reads by name from **args, beside the ones in its signature
+_EXTRA_ARGS = {"convertCurrency": {"from", "to", "frm", "currency"}}
+
+
+def _arguments(fn) -> set[str]:
+    """The argument names a tool takes, from its own signature, so the list the model is told can never drift."""
+    names = {p.name for p in inspect.signature(fn).parameters.values()
+             if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL) and p.name != "self"}
+    return names | _EXTRA_ARGS.get(fn.__name__, set())
 
 
 def _day_problems(data: dict, prefs: Preferences, by_id: dict, weather: dict, city: str, days: int) -> list[Issue]:
@@ -553,7 +574,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
               max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
               label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = "", days: int = 1,
               follow_up: str = "", store=None, keep: dict[int, list[str]] | None = None,
-              changed: dict[int, list[str]] | None = None, effort: str | None = None):
+              changed: dict[int, list[str]] | None = None, effort: str | None = None, words: str = ""):
     box = Toolbox(prefs, candidates, weather, city, kit, store)
     box.days = days
     n = 1 if change else max(1, min(options, 7 if days > 1 else 3))
@@ -573,6 +594,9 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
     if follow_up:
         context += (f"\nThis is a follow-up on the trip they already have. They said: \"{follow_up}\". Plan every day"
                     " again with that change made, and keep what they didn't ask to change.")
+    if words.strip():
+        # the user's own message beside what the first step read from it, so a misread can be caught here
+        context += f"\nThe user's own words: \"{' '.join(words.split())[:500]}\""
     context += f"\nOptions to make: {n}. Tool calls you may use: {max_tools}."
     if kit is not None and kit.searches_left:
         context += f" Web searches you may use: {kit.searches_left}."
@@ -671,6 +695,14 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
                              f"{problem}. Send <final> again with the full JSON, fixed.</observation>"})
             continue
 
+        if data.get("corrections") and words.strip():
+            fixed = planning.apply_corrections(prefs, data["corrections"], words)
+            if fixed:
+                logger.info("planner corrected the first step: %s", ", ".join(fixed))
+                yield _step("correct", "Checking what you asked for", "done",
+                            "Went back to your own words for " + ", ".join(planning.said_as(f) for f in fixed),
+                            None, "planner")
+            data["corrections"] = []
         picks, unknown = planning.picks_from_model(data, box.by_id)
         n_opts = len(planning.options_of(data))
         yield _step("draft", label, "done", f"{len(picks)} stops proposed" + (f", {n_opts} options" if n_opts > 1 else "")

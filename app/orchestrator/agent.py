@@ -144,6 +144,15 @@ def _today(req: PlanRequest) -> tuple[date, datetime]:
     return now.date(), now
 
 
+async def _safe_geocode(name: str, http: httpx.AsyncClient) -> dict | None:
+    """A map lookup that never stops the plan: a failure is no result, and the step after it falls back."""
+    try:
+        return await geo.geocode(name, http)
+    except Exception:
+        logger.warning("map lookup failed for %r", name, exc_info=True)
+        return None
+
+
 async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
               llm: LLMClient | None, examples: list[str] | None = None) -> AsyncIterator[dict]:
     started = time.perf_counter()
@@ -268,20 +277,32 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     loc = None
     start = None
     centre = KNOWN_CITIES.get(city)
-    if centre is not None:
+    area = prefs.area if prefs.area and prefs.area.strip().lower() != city.strip().lower() else ""
+    if area:
+        # The first layer read a neighbourhood inside a city ("HSR Layout" in Bangalore): search around it, and
+        # keep the city centre if the map cannot place it in that city.
+        try:
+            inside = await geo.geocode(f"{area}, {city}", http)
+        except Exception:
+            inside = None
+        hub = centre or (await _safe_geocode(city, http))
+        if inside and hub and geo.haversine_km((hub["lat"], hub["lon"]), (inside["lat"], inside["lon"])) <= 60:
+            loc = {"lat": inside["lat"], "lon": inside["lon"]}
+        elif hub:
+            loc = {"lat": hub["lat"], "lon": hub["lon"]}
+            prefs.assumptions.append(f"I couldn't place {area} on the map, so I searched around {city} centre.")
+    if loc is None and centre is not None:
         loc = {"lat": centre["lat"], "lon": centre["lon"]}
-    else:
-        # A shared position names the city you are in. Look the name up inside it first, so a neighbourhood
-        # such as "HSR" lands in Bangalore and not in a town of the same name somewhere else.
+    elif loc is None:
+        # Read without the model: a shared position names the city you are in, so look the name up inside it
+        # first and a neighbourhood such as "HSR" lands in Bangalore, not in a town of the same name elsewhere.
+        # The model says this itself (the "area" it reads), so its reading is never second-guessed here. A city
+        # abroad or a trip away is never a neighbourhood of where you are ("Bangkok, Bangalore" once matched a
+        # street in Bangalore).
         near = geo.nearest_city(req.lat, req.lon, 80) if req.lat is not None and req.lon is not None else None
-        # A city abroad or a trip away is never a neighbourhood of where you are, even if the map finds
-        # a street of that name nearby ("Bangkok, Bangalore" matched a place in Bangalore).
         abroad = city in geo.TRAVEL_HUBS or bool(prefs.country) or prefs.plan_type == "trip_away"
-        if near and near != city and not abroad:
-            try:
-                inside = await geo.geocode(f"{city}, {near}", http)
-            except Exception:
-                inside = None
+        if near and near != city and not abroad and how != "model":
+            inside = await _safe_geocode(f"{city}, {near}", http)
             hub = KNOWN_CITIES[near]
             if inside and geo.haversine_km((hub["lat"], hub["lon"]), (inside["lat"], inside["lon"])) <= 60:
                 prefs.area = prefs.area or city
@@ -849,7 +870,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                             effort=budget.effort,
                                             max_tokens=(min(6000, settings.compose_max_tokens + 450 * (prefs.days - 1))
                                                         if long_stay else settings.compose_max_tokens),
-                                            kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up,
+                                            kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up, words=req.text,
                                             store=None if new_trip else store,
                                             keep=_kept_days(follow_up, trip) if remembered else None,
                                             changed=_named_days(follow_up, trip) if remembered else None,

@@ -43,6 +43,8 @@ request ──> parseUserPreferences ──> context builder ──────�
 
 **Must-haves stay in.** Something the user named, like a movie, is never cut to fit the budget, and dropping it is a checked error. Interests the model guessed but the user never said are kept as optional, so they can't block a plan.
 
+**Each layer can correct the one before it.** The planner gets the user's own words beside what the first layer read from them. Where they disagree on the budget, the time, the group size or a limit such as vegetarian or no crowds, it plans by the words and says so. Code takes a fix only when the quoted words are in the message, and a fix can turn a limit on but never off. A tool told an argument it does not take says so and lists the ones it does, so the model fixes the name on its next call. Map lookups that fail fall back to the city centre instead of stopping the plan.
+
 The full graph of nodes and branches, with the test for each, is in [`docs/pipeline-graph.md`](docs/pipeline-graph.md).
 
 - FastAPI on Vercel, one streaming endpoint (`POST /api/plan`) that sends newline-delimited JSON events, so the page shows each step as it happens.
@@ -96,6 +98,7 @@ python scripts/run_evals.py           # guardrail routing and plan checks, offli
 python scripts/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
 python scripts/regression.py          # 35-question regression set, offline
 node --test tests/frontend/*.test.mjs    # page logic, wiring and quick-question tests
+pytest tests/unit/test_types.py          # pyright: no code uses a field a data model does not have
 QA_BASE=http://localhost:8000 node tests/e2e/qa.mjs   # clicks through the real page against a running server (npm i -D jsdom)
 python scripts/regression.py --url https://saturday-planner-pi.vercel.app --json report.json   # live, paced under the rate limit
 ```

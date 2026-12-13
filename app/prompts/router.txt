@@ -68,6 +68,9 @@ Follow-up
 "plan_type": "outing" (hours in one city, where they are or name), "day_trip" (out and back the same day),
   "trip_away" (one or more nights in another city or country), or null when unclear,
 "country": the country when they named only a country and no city in it ("Malaysia"), else null; then "city" is null,
+"area": a neighbourhood, area or landmark inside a city when they name one ("HSR Layout", "Bandra", "near Cubbon Park"),
+  with "city" set to the city it is in ("Bangalore", "Mumbai"); null when they named a city itself. A city in another
+  country is a city, never an area of where they are ("Bangkok" from Bangalore is city "Bangkok", area null),
 "complexity": how much planning the standalone request needs: "simple" (a few hours in one city with at most two
   interests and no hard limits, or a small edit like "make it cheaper" or "swap the cafe"), "standard" (a day or an evening
   with several interests, or limits that rule places out: vegetarian, step-free, no crowds, indoor only, kids, a must-see),
@@ -89,5 +92,5 @@ Output contract: RouterOut (app/contracts/tool_io.py). Return one JSON object wi
  "search_queries": ["movies showing in Bangalore this Saturday evening"], "web_pages": 1,
  "ask": [], "status": "Looking for a cinema and dinner in Bangalore",
  "normalized": "An evening out in Bangalore this Saturday for 3 friends, a movie and food, ₹1,500 in total",
- "plan_type": "outing", "country": null, "complexity": "standard", "travel_queries": [], "context": "none", "route": []}
+ "plan_type": "outing", "country": null, "area": null, "complexity": "standard", "travel_queries": [], "context": "none", "route": []}
 Types: strings are plain text; numbers are numbers, not strings; times are "HH:MM" in 24 hours; unknown values are null; lists are [] when empty. An "ask" item looks like {"id": "trip", "text": "Staying in the city?", "options": ["Stay in the city", "Day trip"]}.

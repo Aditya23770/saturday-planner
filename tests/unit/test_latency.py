@@ -168,3 +168,141 @@ def test_a_city_abroad_is_not_read_as_a_neighbourhood_of_where_you_are(settings,
 
 def test_a_neighbourhood_keeps_its_name():
     assert Preferences(area="HSR").area == "HSR"
+
+
+def _located(events):
+    done = next(e for e in events if e["type"] == "step" and e["id"] == "locate" and e["status"] in ("done", "failed"))
+    return done["detail"]
+
+
+def test_the_model_names_the_neighbourhood_and_the_map_searches_there(settings, world):
+    from tests.conftest import FakeLLM
+    from tests.unit.test_agent import run
+    from app.contracts import PlanRequest
+
+    class Map:
+        def handler(self, request):
+            if request.url.host == "nominatim.openstreetmap.org" and request.url.params.get("q") == "HSR Layout, Bangalore":
+                return httpx.Response(200, json=[{"lat": "12.91", "lon": "77.64"}])
+            return world.handler(request)
+
+    fake = FakeLLM(parse={"city": "Bangalore", "area": "HSR Layout", "hours": 4, "budget": 2000, "interests": ["food"],
+                          "search_queries": []})
+    events = run(PlanRequest(text="4 hours around HSR Layout this Saturday, food", city=""), settings, Map(), fake)
+    assert _located(events) == "12.910, 77.640"
+    assert next(e for e in events if e["type"] == "prefs")["prefs"]["area"] == "HSR Layout"
+
+
+def test_a_city_the_model_read_is_never_turned_into_a_neighbourhood(settings, world):
+    from tests.conftest import FakeLLM
+    from tests.unit.test_agent import run
+    from app.contracts import PlanRequest
+
+    asked = []
+
+    class Map:
+        def handler(self, request):
+            if request.url.host == "nominatim.openstreetmap.org":
+                asked.append(request.url.params.get("q"))
+            return world.handler(request)
+
+    fake = FakeLLM(parse={"city": "Lonavala", "hours": 5, "budget": 2000, "interests": ["walks"], "search_queries": []})
+    run(PlanRequest(text="5 hours in Lonavala this Saturday", city="", lat=12.97, lon=77.59), settings, Map(), fake)
+    assert not [q for q in asked if q and q.endswith(", Bangalore")]
+
+
+def test_an_area_the_map_cannot_place_falls_back_to_the_city_centre(settings, world):
+    from tests.conftest import FakeLLM
+    from tests.unit.test_agent import run
+    from app.contracts import PlanRequest
+
+    class Map:
+        def handler(self, request):
+            if request.url.host == "nominatim.openstreetmap.org" and "Nowhere Nagar" in (request.url.params.get("q") or ""):
+                raise httpx.ConnectError("down")
+            return world.handler(request)
+
+    fake = FakeLLM(parse={"city": "Bangalore", "area": "Nowhere Nagar", "hours": 4, "budget": 2000, "interests": ["food"],
+                          "search_queries": []})
+    events = run(PlanRequest(text="4 hours in Nowhere Nagar this Saturday, food"), settings, Map(), fake)
+    assert not [e for e in events if e["type"] == "error"]
+    assert any(e["type"] == "plan" for e in events)
+
+
+# ---------- a tool told an argument name it does not have ----------
+
+def test_a_wrong_argument_name_is_named_back_to_the_model():
+    from app.agents.planner import Toolbox
+    box = Toolbox.__new__(Toolbox)
+    box.kit, box.store = None, None
+
+    def getFoodOptions(max_price=None, **_):
+        return "3 places"
+    box.getFoodOptions = getFoodOptions
+    out = asyncio.run(box.call("getFoodOptions", {"max_cost": 400}))
+    assert out.startswith("3 places")
+    assert "'max_cost'" in out and "takes: max_price" in out
+    assert "Note" not in asyncio.run(box.call("getFoodOptions", {"max_price": 400}))
+
+
+def test_every_planner_tool_lists_the_arguments_its_prompt_shows():
+    # the prompt's example arguments must all be real argument names, or the model is taught a wrong one
+    import re
+    from app import prompts
+    from app.agents.planner import TOOLS, Toolbox, _arguments
+    text = prompts.load("planner") if hasattr(prompts, "load") else open("app/prompts/planner.txt").read()
+    for name in TOOLS:
+        line = next(ln for ln in text.splitlines() if ln.startswith(f"- {name} "))
+        shown = set(re.findall(r'\{"(\w+)"', line)) | set(re.findall(r', "(\w+)":', line.split(" : ")[0]))
+        assert shown <= _arguments(getattr(Toolbox, name)) | {"id", "minutes", "amount", "from"}, (name, shown)
+
+
+# ---------- the planner going back on a misread of the first step ----------
+
+def test_a_correction_backed_by_the_users_words_is_taken():
+    prefs = Preferences(budget=3000, people=2)
+    done = planning.apply_corrections(prefs, [{"field": "budget", "value": 30000, "said": "Budget 30K"}],
+                                      "Saturday in Pune, budget 30k for 2 of us")
+    assert done == ["budget=30000.0"] and prefs.budget == 30000
+    assert any("30K" in a for a in prefs.assumptions)
+
+
+def test_a_correction_the_words_do_not_back_is_ignored():
+    prefs = Preferences(budget=3000)
+    assert planning.apply_corrections(prefs, [{"field": "budget", "value": 9000, "said": "9k"}], "budget 3000") == []
+    assert prefs.budget == 3000
+
+
+def test_a_correction_never_loosens_a_limit():
+    prefs = Preferences(vegetarian=True, avoid_crowds=False)
+    words = "veg food, not vegetarian strictly, avoid crowds please"
+    done = planning.apply_corrections(prefs, [{"field": "vegetarian", "value": False, "said": "not vegetarian"},
+                                              {"field": "avoid_crowds", "value": True, "said": "avoid crowds"},
+                                              {"field": "hours", "value": 400, "said": "veg food"}], words)
+    assert done == ["avoid_crowds=True"]
+    assert prefs.vegetarian and prefs.avoid_crowds and prefs.hours == 0
+
+
+def test_the_planner_sees_the_users_words_and_its_fix_reaches_the_check(settings, world):
+    from tests.conftest import FakeLLM
+    from tests.unit.test_agent import run
+    from app.contracts import PlanRequest
+    words = "4 hours in Bangalore this Saturday, 2000 budget, walks, somewhere away from the rush"
+    final = {"options": [{"label": "A", "stops": [{"id": "osm-n1", "minutes": 60, "why": "Fits."},
+                                                  {"id": "osm-n2", "minutes": 60, "why": "Fits."}]}],
+             "corrections": [{"field": "avoid_crowds", "value": True, "said": "away from the rush"}]}
+    fake = FakeLLM(parse={"city": "Bangalore", "budget": 2000, "hours": 4, "interests": ["walks"], "search_queries": []},
+                   replies=[final, final, final])
+    events = run(PlanRequest(text=words), settings, world, fake)
+    assert next(e for e in events if e["type"] == "prefs")["prefs"]["avoid_crowds"] is False   # the first step missed it
+    assert any("away from the rush" in seen for seen in fake.planner_seen)   # the planner got the user's words
+    step = [e for e in events if e["type"] == "step" and e["id"] == "correct"]
+    assert step and "no crowds" in step[0]["detail"]
+
+
+def test_a_correction_row_that_makes_no_sense_never_breaks_the_plan():
+    from app.contracts.tool_io import ComposeOut
+    out = ComposeOut.model_validate({"stops": [{"id": "x", "minutes": 60}],
+                                     "corrections": [{"field": "city", "value": "Goa", "said": "goa"}, "junk",
+                                                     {"field": "hours", "value": 5, "said": "5 hours"}]})
+    assert [c.field for c in out.corrections] == ["hours"]

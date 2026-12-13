@@ -720,3 +720,47 @@ def time_specials(plan: Plan, prefs: Preferences, city: str, sun: dict, by_id: d
         elif when == "evening" and end <= 17 * 60:
             s.timing_note = "Best in the evening."
     return plan
+
+
+# ---------- the planner going back on a misread ----------
+
+_NUMBERS = {"budget": (1.0, 1e8), "hours": (0.5, 24.0), "people": (1.0, 50.0)}
+_LIMITS = ("kids", "vegetarian", "avoid_crowds", "step_free", "indoor_only")
+_SAY = {"budget": "your budget", "hours": "your time", "people": "how many are going", "kids": "kids coming",
+        "vegetarian": "vegetarian food", "avoid_crowds": "no crowds", "step_free": "step-free access",
+        "indoor_only": "indoors only"}
+
+
+def said_as(fix: str) -> str:
+    """'avoid_crowds=True' as the user would say it: 'no crowds'."""
+    return _SAY.get(fix.split("=")[0], fix.split("=")[0])
+
+
+def apply_corrections(prefs: Preferences, corrections: list[dict], words: str) -> list[str]:
+    """Take the planner's fixes to what the first step read, but only where the user's own words back them.
+
+    A fix counts when the words it quotes are in the message, and it can only set a number inside sane bounds or
+    turn a limit on (kids, vegetarian, no crowds...). It never turns a limit off, so a misreading model cannot make
+    a plan looser than the user asked. Returns a line per fix made, for the log and the plan's assumptions.
+    """
+    low = " ".join((words or "").lower().split())
+    done = []
+    for c in corrections or []:
+        field, value, said = c.get("field"), c.get("value"), " ".join(str(c.get("said") or "").lower().split())
+        if not said or said not in low:
+            continue
+        if field in _NUMBERS and isinstance(value, (int, float)) and not isinstance(value, bool):
+            lo, hi = _NUMBERS[field]
+            new = int(value) if field == "people" else float(value)
+            if not lo <= new <= hi or getattr(prefs, field) == new:
+                continue
+            setattr(prefs, field, new)
+            if field == "budget":
+                prefs.budget_assumed = False
+        elif field in _LIMITS and value is True and not getattr(prefs, field):
+            setattr(prefs, field, True)
+        else:
+            continue
+        done.append(f"{field}={getattr(prefs, field)}")
+        prefs.assumptions.append(f'I went back to your words for {_SAY[field]} ("{c.get("said")}").')
+    return done
