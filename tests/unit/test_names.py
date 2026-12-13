@@ -72,3 +72,10 @@ def test_a_stay_in_thai_shows_its_english_name():
     el = {"lat": 13.75, "lon": 100.5, "tags": {"tourism": "hotel", "name": "โรงแรมรอยัล", "name:en": "Royal Hotel"}}
     stay = travel.pick_stay([el], (13.75, 100.5), "hotel", "INR", 2, 2, "Bangkok")
     assert stay.name == "โรงแรมรอยัล (Royal Hotel)"
+
+
+def test_the_spelled_out_name_comes_before_a_translation():
+    # Lal Qila, not Red Fort: names are written in English letters, not translated
+    tags = {"name": "लाल किला", "name:en": "Red Fort", "name:hi-Latn": "Lal Qila"}
+    assert display_name(tags) == "लाल किला (Lal Qila)"
+    assert display_name({"name": "すき家", "name:ja_rm": "Sukiya", "name:en": "Sukiya Beef Bowl"}) == "すき家 (Sukiya)"

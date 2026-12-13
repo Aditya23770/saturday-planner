@@ -10,9 +10,10 @@ from __future__ import annotations
 import re
 import unicodedata
 
-# where OpenStreetMap keeps an English or Latin-letter name, best first
+# The name spelled out in English letters (Lal Qila), not translated (Red Fort): OpenStreetMap keeps these
+# spellings as name:<language>-Latn or name:<language>_rm. An English name is the fallback.
+_LATN = re.compile(r"^name:[a-z]{2,3}(-Latn(-[A-Za-z0-9]+)?|_rm)$")
 EN_KEYS = ("name:en", "int_name", "official_name:en", "short_name:en", "alt_name:en", "name:latin")
-_LATN = re.compile(r"^name:[a-z]{2,3}-Latn$")
 
 # a plain English word for a kind of place, used when no English name exists at all
 KIND_WORDS = {
@@ -36,8 +37,8 @@ def is_latin(text: str) -> bool:
 
 
 def english_name(tags: dict) -> str:
-    """The English (or Latin-letter) name OpenStreetMap has for a place, or ''."""
-    keys = list(EN_KEYS) + sorted(k for k in tags if _LATN.match(k))
+    """The place's name in English letters: its spelled-out form first, then its English name, or ''."""
+    keys = sorted(k for k in tags if _LATN.match(k)) + list(EN_KEYS)
     for key in keys:
         value = str(tags.get(key) or "").strip()
         if value and is_latin(value):
