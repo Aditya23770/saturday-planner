@@ -326,3 +326,19 @@ def test_a_web_search_gets_its_own_longer_time_limit_from_the_env(monkeypatch):
     assert load_settings().web_search_timeout_s == 45
     monkeypatch.setenv("WEB_SEARCH_TIMEOUT_S", "500")
     assert load_settings().web_search_timeout_s == 60
+
+
+def test_a_long_silent_step_sends_pings_without_cancelling_the_work():
+    # a model call that sends nothing for a long time used to leave the stream silent, and the browser dropped it
+    from app.main import _keep_alive
+
+    async def slow():
+        yield {"type": "step", "n": 1}
+        await asyncio.sleep(0.35)          # the planner thinking
+        yield {"type": "plan", "n": 2}
+
+    async def collect():
+        return [e async for e in _keep_alive(slow(), 0.1)]
+    out = asyncio.run(collect())
+    assert out[0] == {"type": "step", "n": 1} and out[-1] == {"type": "plan", "n": 2}
+    assert out.count(None) >= 2   # pings while waiting, and the slow step still finished
