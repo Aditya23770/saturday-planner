@@ -79,12 +79,13 @@ async def _prefs_case(case: dict, settings: Settings, model: str) -> dict:
         await llm.aclose()
 
 
-async def _full_case(case: dict, settings: Settings, layer: str, model: str, http: httpx.AsyncClient) -> dict:
+async def _full_case(case: dict, settings: Settings, layer: str, model: str, http: httpx.AsyncClient,
+                     trace: bool = False) -> dict:
     from app.orchestrator import agent
     from app.tools import nudges
     llm = _client(settings, layer, model)
     t0 = time.perf_counter()
-    plan_ev, story, errors, fallbacks, tools = None, None, [], [], 0
+    plan_ev, story, errors, fallbacks, tools, steps = None, None, [], [], 0, []
     try:
         async for ev in agent.run(PlanRequest(text=case["text"]), settings, http, llm, []):
             kind = ev.get("type")
@@ -95,6 +96,8 @@ async def _full_case(case: dict, settings: Settings, layer: str, model: str, htt
             elif kind == "error":
                 errors.append(ev.get("message", ""))
             elif kind == "step":
+                if trace and ev.get("status") in ("done", "fallback", "error"):
+                    steps.append(f"{ev.get('id')}|{ev.get('status')}|{ev.get('label', '')}|{str(ev.get('detail', ''))[:220]}")
                 if ev.get("status") == "fallback":
                     fallbacks.append(ev.get("label", ""))
                 if str(ev.get("id", "")).startswith("tool") and ev.get("status") == "done":
@@ -107,6 +110,8 @@ async def _full_case(case: dict, settings: Settings, layer: str, model: str, htt
         await llm.aclose()
     ms = int((time.perf_counter() - t0) * 1000)
     out = {"id": case["id"], "ms": ms, "errors": errors, "fallbacks": fallbacks, "usage": _layer_usage(llm, layer)}
+    if trace:
+        out["trace"] = steps[-30:]
     if not plan_ev:
         return out | {"score": 0}
     plan = Plan.model_validate(plan_ev["plan"])
@@ -135,7 +140,7 @@ async def _full_case(case: dict, settings: Settings, layer: str, model: str, htt
 
 
 async def run(settings: Settings, layer: str, model: str, ids: list[str] | None = None,
-              http: httpx.AsyncClient | None = None) -> dict:
+              http: httpx.AsyncClient | None = None, trace: bool = False) -> dict:
     rows = cases(ids)
     t0 = time.perf_counter()
     if layer == "preferences":
@@ -144,7 +149,7 @@ async def run(settings: Settings, layer: str, model: str, ids: list[str] | None 
         own = http is None
         http = http or httpx.AsyncClient(follow_redirects=True)
         try:
-            results = await asyncio.gather(*[_full_case(c, settings, layer, model, http) for c in rows])
+            results = await asyncio.gather(*[_full_case(c, settings, layer, model, http, trace) for c in rows])
         finally:
             if own:
                 await http.aclose()

@@ -134,7 +134,8 @@ async def bench(request: Request) -> dict:
     if layer not in bench_tool.LAYERS or not model or not settings.llm_api_key:
         return {"error": "Give layer (preferences, planner or writer) and model."}
     ids = [i for i in request.query_params.get("cases", "").split(",") if i] or None
-    return await bench_tool.run(settings, layer, model, ids)
+    trace = request.query_params.get("trace") == "1"
+    return await bench_tool.run(settings, layer, model, ids, trace=trace)
 
 
 async def _over_limit(request: Request) -> JSONResponse | None:
