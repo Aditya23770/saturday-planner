@@ -142,3 +142,29 @@ def test_find_nearby_for_several_kinds_is_one_search_without_food_padding(monkey
     found = asyncio.run(explore.find_nearby_many(kit, ["wellness", "books", "shopping"], 8, False, set()))
     assert set(found) == {"wellness", "books", "shopping"}
     assert asked == ["[leisure=spa]", "[shop=books]", "[amenity=marketplace]"]   # once each, no cafes or restaurants
+
+
+# ---------- a city abroad asked for from a shared position ----------
+
+def test_a_city_abroad_is_not_read_as_a_neighbourhood_of_where_you_are(settings, world):
+    # preview log, 13 Dec: "Bangkok" asked from a phone in Bangalore was looked up as "Bangkok, Bangalore",
+    # matched a place in Bangalore, and the plan crashed on a field Preferences did not have
+    from tests.unit.test_agent import run
+
+    class Near:
+        def handler(self, request):
+            if request.url.host == "nominatim.openstreetmap.org" and request.url.params.get("q") == "Bangkok, Bangalore":
+                return httpx.Response(200, json=[{"lat": "12.97", "lon": "77.60"}])
+            return world.handler(request)
+
+    from app.contracts import PlanRequest
+    events = run(PlanRequest(text="5 hours in Bangkok this Saturday, 3000 budget, food and temples", city="Bangkok",
+                             lat=12.97, lon=77.59), settings, Near())
+    assert not [e for e in events if e["type"] == "error"]
+    located = next(e for e in events if e["type"] == "step" and e["id"] == "locate" and e["status"] == "done")
+    lat, lon = (float(x) for x in located["detail"].split(","))
+    assert lat > 13.5 and lon > 100, located["detail"]      # Bangkok, not a street in Bangalore
+    assert any(e["type"] == "plan" for e in events)
+
+def test_a_neighbourhood_keeps_its_name():
+    assert Preferences(area="HSR").area == "HSR"

@@ -274,7 +274,10 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         # A shared position names the city you are in. Look the name up inside it first, so a neighbourhood
         # such as "HSR" lands in Bangalore and not in a town of the same name somewhere else.
         near = geo.nearest_city(req.lat, req.lon, 80) if req.lat is not None and req.lon is not None else None
-        if near and near != city:
+        # A city abroad or a trip away is never a neighbourhood of where you are, even if the map finds
+        # a street of that name nearby ("Bangkok, Bangalore" matched a place in Bangalore).
+        abroad = city in geo.TRAVEL_HUBS or bool(prefs.country) or prefs.plan_type == "trip_away"
+        if near and near != city and not abroad:
             try:
                 inside = await geo.geocode(f"{city}, {near}", http)
             except Exception:

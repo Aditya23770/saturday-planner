@@ -62,6 +62,7 @@ class Preferences(BaseModel):
     city: str = ""
     request: str = ""           # the message rewritten as one standalone request (internal, never shown)
     plan_type: str = ""         # "outing" | "day_trip" | "trip_away"
+    area: str = ""              # a neighbourhood inside the city, e.g. "HSR" in Bangalore
     complexity: str = ""        # "simple" | "standard" | "complex": sets the time and effort the planner gets
     country: str = ""           # set when they named a country, not a city ("Malaysia")
     budget: float = 0           # total, in local currency
