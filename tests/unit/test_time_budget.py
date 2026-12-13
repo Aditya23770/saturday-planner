@@ -83,11 +83,16 @@ def test_long_stay_uses_the_planners_days_and_does_not_pad():
     extra = agent._more_days(first, prefs, cands, by_id, {}, days, "Kuala Lumpur", {"lat": 3.14, "lon": 101.69},
                              model_days=model_days)
     assert [s.candidate_id for s in extra[0].stops] == ["p2", "p3"]
-    assert len(extra) == 2          # the planner said 3 days fit; the rules don't pad to 7
+    assert len(extra) == 3          # the planner said 3 days fit; a week still gets at least 4, never padded to 7
     first.extra_days = extra
     lines = agent._trip_overview(first, prefs.model_copy(update={"assumptions": ["You gave a month, not dates"]}), days, {})
-    assert lines[0].startswith("Your 3 days: Sat 6 Feb to Mon 8 Feb")
-    assert "fit well in 3" in lines[1] and "Place 2" in lines[2]
+    assert lines[0].startswith("Your 4 days: Sat 6 Feb to Tue 9 Feb")
+    assert "fit well in 4" in lines[1] and "Place 2" in lines[2]
+    # a 3-day trip is always planned in full, even when the planner sends fewer days
+    short = prefs.model_copy(update={"days": 3})
+    extra = agent._more_days(first, short, cands, by_id, {}, days[:3], "Kuala Lumpur", {"lat": 3.14, "lon": 101.69},
+                             model_days=model_days[:1])
+    assert len(extra) == 2 and [s.candidate_id for s in extra[0].stops] == ["p2", "p3"]
     assert agent.places_radius(3500, 1) == 3500 and agent.places_radius(3500, 7) == 14000
 
 
@@ -140,3 +145,38 @@ def test_no_budget_in_the_message_skips_both_budget_questions():
     prefs, qs = pt.merge(req, pt.rule_preferences(req), model, date(2026, 12, 13))
     assert not any(q.id == "budget" for q in qs)
     assert not any(q.id == "budget" for q in pt.quick_questions(req, prefs, model))
+
+
+def test_holidays_and_asking_for_the_days_again():
+    from datetime import date
+    from app.contracts.models import PlanRequest
+    from app.tools import preferences as pt
+    today = date(2026, 12, 13)
+    assert pt.parse_day("trip for new year eve", today) == date(2026, 12, 31)
+    assert pt.parse_day("over christmas", today) == date(2026, 12, 25)
+    assert pt.parse_day("on new year's day", today) == date(2027, 1, 1)
+    req = PlanRequest(text="plan a Pondicherry trip from Bangalore for 3 days for the New year eve, I have no budget")
+    prefs, _ = pt.merge(req, pt.rule_preferences(req), {"city": "Pondicherry", "origin": "Bangalore", "days": 3}, today)
+    assert prefs.date == "2026-12-30" and prefs.days == 3
+    assert any("New Year's Eve falls on day 2" in a for a in prefs.assumptions)
+    assert pt.parse_day("night market 7 to 11 pm", today) is None
+
+
+def test_date_words_resolve_to_real_dates():
+    from datetime import date
+    from app.contracts.models import PlanRequest
+    from app.tools import preferences as pt
+    t = date(2026, 12, 13)
+    want = {"31/12": date(2026, 12, 31), "31-12-2026": date(2026, 12, 31), "31.12.2026": date(2026, 12, 31),
+            "12/31": date(2026, 12, 31), "in 10 days": date(2026, 12, 23), "after two weeks": date(2026, 12, 27),
+            "mid feb": date(2027, 2, 13), "first week of feb": date(2027, 2, 6), "end of january": date(2027, 1, 30),
+            "next month": date(2027, 1, 2), "republic day": date(2027, 1, 26), "valentines day": date(2027, 2, 14),
+            "16th to 18th january": date(2027, 1, 16), "between 5 and 8 feb": date(2027, 2, 5),
+            "jan 16-18": date(2027, 1, 16), "dec 30 to jan 1": date(2026, 12, 30), "2nd jan": date(2027, 1, 2)}
+    for said, day in want.items():
+        assert pt.parse_day(said, t) == day, said
+    for said in ["2-3 days", "start at 10.30", "24/7 open", "for 3 days"]:
+        assert pt.parse_day(said, t) is None, said
+    req = PlanRequest(text="Goa trip from Bangalore, 16th to 18th january")
+    prefs, _ = pt.merge(req, pt.rule_preferences(req), {"city": "Goa", "origin": "Bangalore"}, t)
+    assert prefs.date == "2027-01-16" and prefs.days == 3
