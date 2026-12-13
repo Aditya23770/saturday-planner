@@ -16,6 +16,7 @@ import httpx
 
 from app.contracts import Candidate, CuratedRow, NominatimRow, valid_rows
 from app.tools.costs import typical
+from app.tools.names import display_name, english_area, english_name
 from app.tools.geo import USER_AGENT, haversine_km
 
 # Public Overpass servers, raced: the first good answer wins. Mirrors that answered with HTML error pages
@@ -148,8 +149,7 @@ FOOD = {"cafe", "restaurant", "veg_restaurant", "fast_food", "ice_cream", "baker
 
 def _to_candidate(el: dict, currency: str) -> Candidate | None:
     tags = el.get("tags") or {}
-    name = tags.get("name:en") or tags.get("name")
-    if not name:
+    if not (tags.get("name") or english_name(tags)):
         return None
     lat = el.get("lat") or (el.get("center") or {}).get("lat")
     lon = el.get("lon") or (el.get("center") or {}).get("lon")
@@ -164,9 +164,10 @@ def _to_candidate(el: dict, currency: str) -> Candidate | None:
         veg = True  # these almost always have vegetarian options
     if tags.get("fee") == "no":
         cost = 0
-    area = tags.get("addr:suburb") or tags.get("addr:neighbourhood") or tags.get("addr:street") or ""
+    area = english_area(tags, "addr:suburb", "addr:neighbourhood", "addr:street")
+    name = display_name(tags, cat, area)
     return Candidate(
-        id=f"osm-{el.get('type', 'n')[0]}{el.get('id')}", name=name[:80], kind="food" if cat in FOOD else "activity",
+        id=f"osm-{el.get('type', 'n')[0]}{el.get('id')}", name=name, kind="food" if cat in FOOD else "activity",
         category=cat, lat=lat, lon=lon, area=area[:50], cost_pp=cost, duration_min=minutes, indoor=indoor,
         crowded=cat in CROWDED_CATEGORIES, veg_friendly=veg if cat in FOOD else None,
         tags=[t for t in (tags.get("cuisine", "").split(";")[:2]) if t], source="OpenStreetMap",
@@ -295,7 +296,7 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
         try:
             r = await http.get(NOMINATIM, headers={"User-Agent": USER_AGENT}, timeout=wait, params={
                 "q": term, "format": "jsonv2", "limit": 30, "bounded": 1, "viewbox": box,
-                "extratags": 1, "addressdetails": 1})
+                "extratags": 1, "addressdetails": 1, "namedetails": 1, "accept-language": "en"})
             r.raise_for_status()
             rows = valid_rows(NominatimRow, r.json(), "nominatim")
         except Exception:
@@ -303,7 +304,11 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
         for row in rows:
             tags = {k: v for k, v in (row.get("extratags") or {}).items() if isinstance(v, str)}
             tags[row.get("category", "amenity")] = row.get("type", "")
-            tags["name"] = row.get("name") or ""
+            # with accept-language=en, "name" is the English one where it exists; namedetails keeps the local
+            # name and the English one apart, so the plan can show both
+            details = {k: v for k, v in (row.get("namedetails") or {}).items() if isinstance(v, str)}
+            tags.update(details)
+            tags["name"] = details.get("name") or row.get("name") or ""
             addr = row.get("address") or {}
             tags.setdefault("addr:suburb", addr.get("suburb") or addr.get("neighbourhood") or "")
             out.append({"type": row.get("osm_type", "node"), "id": row.get("osm_id"),

@@ -475,6 +475,7 @@ class NominatimRow(Contract):
     osm_id: int | None = None
     extratags: dict | None = None
     address: dict | None = None
+    namedetails: dict | None = None
 
 
 class GeocodeRow(Contract):

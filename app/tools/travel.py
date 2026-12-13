@@ -16,6 +16,7 @@ import httpx
 
 from app.contracts import JourneyInfo, StayInfo, TravelOption
 from app.tools.geo import USER_AGENT, country_of, haversine_km
+from app.tools.names import display_name, english_area
 
 # typical one-way fares per person: (base, per km), in the trip's currency
 FARE = {
@@ -290,8 +291,8 @@ def pick_stay(elements: list[dict], centre: tuple[float, float], want: str, curr
     fit, km, kind, stars, tags, lat, lon = sorted(rows, key=lambda r: (r[0], r[1]))[0]
     rooms = math.ceil(max(1, people) / 2)
     per_night = night_price(kind, currency, stars, city) * rooms
-    area = tags.get("addr:suburb") or tags.get("addr:street") or ""
-    return StayInfo(name=tags["name"][:80], kind=kind.replace("_", " "), area=area[:60], lat=lat, lon=lon,
+    area = english_area(tags, "addr:suburb", "addr:street")
+    return StayInfo(name=display_name(tags, kind, area), kind=kind.replace("_", " "), area=area[:60], lat=lat, lon=lon,
                     km_to_stops=round(km, 1), per_night=per_night, nights=nights, total=per_night * nights,
                     url=(tags.get("website") or "")[:300] if str(tags.get("website", "")).startswith("https://") else "",
                     source="OpenStreetMap", note="Typical price for this kind of stay; check live rates before you book.")
