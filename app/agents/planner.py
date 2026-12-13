@@ -346,7 +346,14 @@ class Toolbox:
                 parts.append("Recent turns:\n" + "\n".join(f"- {t['role']}: {t['text'][:240]}" for t in rows)
                              if rows else "No earlier turns.")
             elif k == "trip":
-                parts.append(trip_text(await self.store.get_json("trip")) or "No trip saved yet.")
+                trip = await self.store.get_json("trip")
+                other = (trip or {}).get("city", "")
+                if trip and other and other.strip().lower() != str(self.city or "").strip().lower():
+                    # an earlier trip somewhere else is not this plan: keeping its days would leak it in
+                    parts.append(f"The last trip was for {other}, a different place, so it does not apply. "
+                                 f"Plan {self.city} fresh.")
+                else:
+                    parts.append(trip_text(trip) or "No trip saved yet.")
             else:
                 value = await self.store.get_json(k)
                 parts.append(f"{k}: " + (json.dumps(value, ensure_ascii=False, default=str)[:1500]
@@ -429,6 +436,24 @@ def kept_day_problems(data: dict, keep: dict[int, list[str]], by_id: dict[str, C
     return out
 
 
+def changed_day_problems(data: dict, changed: dict[int, list[str]], by_id: dict[str, Candidate]) -> list[Issue]:
+    """A day the follow-up names has to change: at least half of its places are new, or it isn't rebuilt."""
+    out = []
+    opts = planning.options_of(data)
+    for k, names in sorted(changed.items()):
+        if not names or k - 1 >= len(opts):
+            continue
+        picks, _ = planning.picks_from_model(opts[k - 1], by_id)
+        got = [c.name.strip().lower() for c, _, _ in picks]
+        old = {n.strip().lower() for n in names}
+        new = [g for g in got if g not in old]
+        if got and len(new) * 2 < len(got):
+            out.append(Issue(code="unchanged_named_day", severity="error",
+                             message=f"Day {k} is the day they asked to change; rebuild it around the change with "
+                                     f"mostly new places, not {', '.join(names[:4])}."))
+    return out
+
+
 # ---------- the loop ----------
 
 @dataclass
@@ -443,7 +468,8 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
               persona: str = "", change: str = "", on_screen: list[str] | None = None, options: int = 1,
               max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
               label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = "", days: int = 1,
-              follow_up: str = "", store=None, keep: dict[int, list[str]] | None = None):
+              follow_up: str = "", store=None, keep: dict[int, list[str]] | None = None,
+              changed: dict[int, list[str]] | None = None):
     box = Toolbox(prefs, candidates, weather, city, kit, store)
     n = 1 if change else max(1, min(options, 7 if days > 1 else 3))
     context = planning.compose_input(prefs, candidates, weather, change, on_screen)
@@ -582,6 +608,8 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         day_errors = _day_problems(data, prefs, box.by_id, weather, city, days) if days > 1 and not change else []
         if keep and days > 1:   # a follow-up that names some days leaves the other days as they were
             day_errors = day_errors + kept_day_problems(data, keep, box.by_id)
+        if changed and days > 1:   # and the days it names are rebuilt, not handed back as they were
+            day_errors = day_errors + changed_day_problems(data, changed, box.by_id)
         if not errors and day_errors and (check_fixes >= retries or steps >= max_steps
                                           or time.perf_counter() > deadline - 20):
             # day 1 is good and there's no room for another fix: keep the planner's days; each later day that

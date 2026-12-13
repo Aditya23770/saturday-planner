@@ -26,6 +26,7 @@ from app.agents import writer as writer_agent
 from app.contracts import Candidate, JourneyInfo, PickOut, Plan, PlanRequest, Preferences
 from app.core.config import Settings
 from app.core.llm import LLMClient, LLMError
+from app.contracts.tool_io import ResearchOut, WebPlacesOut
 from app.core.store import Store, trip_record, trip_text
 from app.contracts.models import PreviousPlan, Turn
 from app.tools import events as events_tool
@@ -34,11 +35,12 @@ from app.orchestrator import report as report_tool
 from app.tools import explore, geo, getaways, places, planning, sun, travel, weather
 from app.tools import nudges as nudge_tool
 from app.tools import weeks as weeks_tool
+from app.tools import breakdown as breakdown_tool
 from app.tools import moods as mood_tool
 from app.tools.geo import KNOWN_CITIES, canonical_city
 from app.tools.preferences import (
     PERSONA,
-    REFUSAL,
+    refusal_message,
     day_label,
     fmt_money,
     help_reply,
@@ -88,6 +90,23 @@ def places_radius(base: int, days: int) -> int:
     """How far to search for places: the usual radius for a day, wider for each extra day of a longer stay
     (a week in a city needs places beyond its centre), up to 15 km."""
     return base if days <= 1 else min(15000, int(base * (1 + (days - 1) / 2)))
+
+
+_RANGE_DASH = re.compile(r"(?<=\d)\s*[–—]\s*(?=[₹$€£]?\d)")
+
+
+def _undash(obj):
+    """No em or en dashes in what the user reads: a number range reads "to", any other dash becomes a comma."""
+    if isinstance(obj, str):
+        if obj.startswith("http"):
+            return obj
+        s = _RANGE_DASH.sub(" to ", obj)
+        return re.sub(r"\s*[—–]\s*", ", ", s).replace(", ,", ",")
+    if isinstance(obj, list):
+        return [_undash(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: (v if k in ("url", "id", "candidate_id") else _undash(v)) for k, v in obj.items()}
+    return obj
 
 
 def generic_candidates(prefs: Preferences) -> list[Candidate]:
@@ -161,6 +180,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     t0 = time.perf_counter()
     prefs, questions, how, route = await understand(req, llm, today, settings.app_name, settings.history_window,
                                                     settings.router_max_tokens)
+    logger.info("gate: safety %s, scope %s, intent %s, context %s (%s)", route.safety, route.scope, route.intent,
+                route.context or "-", how)
     if route.safety != "ok" or route.intent in ("help", "chat") or route.scope == "out":
         if geo_task:
             geo_task.cancel()
@@ -173,7 +194,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             "parseUserPreferences")
         text = route.reply
         if route.safety != "ok":
-            text = REFUSAL
+            text = refusal_message(route.safety)
         elif not text:
             text = help_reply(settings.app_name, req, examples or []) if kind in ("help", "out_of_scope") else (
                 "Happy to help. Tell me where you are and how much time you have, and I'll plan something.")
@@ -190,6 +211,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         # a follow-up on a trip of several days ("I asked for 3 days", "make day 2 calmer") brings back the
         # whole trip with the change made, never one loose day that drops the rest
         follow_up, is_edit = (route.edit or req.text).strip()[:200], False
+    # The first layer decides whether the trip on screen belongs to this request. A new trip gets none of it:
+    # no saved trip, no memory tool for the planner, no earlier turns in the notes. A different city is a new
+    # trip whatever the model said (the rule is the floor).
+    new_trip = route.context == "new_trip" or bool(
+        trip and trip.get("city") and prefs.city and str(trip["city"]).strip().lower() != prefs.city.strip().lower())
+    if new_trip:
+        follow_up, is_edit, trip = "", False, None
+    logger.info("context: %s (new trip %s, follow-up %s)", route.context or "-", new_trip, bool(follow_up))
     detail = ("Read with the model" if how == "model" else
               "Read with rules (model not configured)" if llm is None else "Read with rules (model unavailable)")
     if is_edit:
@@ -436,31 +465,41 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     async def get_research():
         # today's exchange rates load beside the search (free, cached 12 hours), so foreign page prices convert
         asyncio.create_task(fx.ensure(http))
-        name = "research:" + _digest(trip_search[:2])
+        name = "research:" + _digest(trip_search)
         hit = await store.get_json(name)
+        if not hit and follow_up:
+            # a change to the trip keeps the fares and stay prices it already showed (same city, same pages),
+            # so the costs don't jump and no search credits are spent again
+            last = await store.get_json("research:last") or {}
+            if str(last.get("city", "")).lower() == city.lower():
+                hit = last.get("pages")
         if hit:
             logger.info("session research hit: %d pages", len(hit))
             return hit
         pages = await _research_pages()
         if pages:
             await store.set_json(name, pages)
+            await store.set_json("research:last", {"city": city, "pages": pages})
         return pages
 
     async def _research_pages():
         # each search keeps what it found by the deadline: a slow fare search no longer loses the stay pages
+        # the whole list runs at once: costs (getting there, the nights) and the itinerary for each city
         jobs = [asyncio.create_task(research.scrape_search(q, settings.firecrawl_api_key, http,
                                                            timeout=research.SEARCH_SECONDS - 1.5))
-                for q in trip_search[:2]]
+                for q in trip_search]
         done, late = await asyncio.wait(jobs, timeout=research.SEARCH_SECONDS - 1)
         for job in late:
             job.cancel()
-        found = [j.result() for j in jobs if j in done and not j.cancelled() and j.exception() is None]
         pages, urls = [], set()
-        for group in found:
+        for q, job in zip(trip_search, jobs):
+            if job not in done or job.cancelled() or job.exception() is not None:
+                continue
+            group = job.result()
             for pg in group if isinstance(group, list) else []:
                 if pg["url"] not in urls:
                     urls.add(pg["url"])
-                    pages.append(pg)
+                    pages.append({**pg, "purpose": "places" if research.is_itinerary(q) else "costs"})
         return pages
 
     for key, (label, tool) in labels.items():
@@ -575,23 +614,50 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     leads = [] if isinstance(ev, (Exception, type(None))) or not ev else ev[0]
     if leads:
         sources.append(f"Event leads from {ev[1].replace(' (cached)', '')}")
-        yield {"type": "leads", "events": [{"name": c.name, "url": c.url, "note": c.note} for c in leads]}
+        fresh = [c for c in leads if not events_tool.is_stale(f"{c.name} {c.url}", c.note, span or stay_days or [day])]
+        if fresh:   # a lead about an earlier year is not worth showing
+            yield {"type": "leads", "events": [_undash({"name": c.name, "url": c.url, "note": c.note}) for c in fresh]}
 
     # web research, step two: a model reads the scraped pages (event pages and the trip's cost pages) and keeps
     # what the plan needs, each fact with its page. The planner and the writer both get it.
     found_pages = events_tool.pages_for(leads[:3])
     trip_pages = results.get("research") if isinstance(results.get("research"), list) else []
-    found_pages += [pg for pg in trip_pages if pg["url"] not in {f["url"] for f in found_pages}]
+    itinerary_pages = [pg for pg in trip_pages if pg.get("purpose") == "places"]
+    found_pages += [pg for pg in trip_pages if pg.get("purpose") != "places"
+                    and pg["url"] not in {f["url"] for f in found_pages}]
     notes = None
+    web_places = None
+    places_job = None
+    if itinerary_pages and llm is not None:
+        # the itinerary pages are read beside the cost pages; the planner plans from what they recommend
+        last = await store.get_json("webplaces:last") if follow_up else None
+        if last and str(last.get("city", "")).lower() == city.lower() and last.get("out"):
+            try:
+                web_places = WebPlacesOut.model_validate(last["out"])
+            except Exception:
+                web_places = None
+        if web_places is None:
+            places_job = asyncio.create_task(research.places_from_pages(llm, prefs, itinerary_pages, origin, city))
     room = started + settings.total_seconds - settings.writer_seconds - 18 - time.perf_counter()
     if llm is not None and found_pages and room > 5:
         t0 = time.perf_counter()
         yield step("research", "Reading the pages I found", "running", tool="summarisePages")
-        try:
-            notes = await asyncio.wait_for(research.summarise(llm, prefs, found_pages, origin, city),
-                                           timeout=min(14.0, room))
-        except asyncio.TimeoutError:
-            notes = None
+        notes = None
+        if follow_up:   # a change to the trip keeps the fares and prices it already showed, read the same way
+            last = await store.get_json("notes:last") or {}
+            if str(last.get("city", "")).lower() == city.lower() and last.get("notes"):
+                try:
+                    notes = ResearchOut.model_validate(last["notes"])
+                except Exception:
+                    notes = None
+        if notes is None:
+            try:
+                notes = await asyncio.wait_for(research.summarise(llm, prefs, found_pages, origin, city),
+                                               timeout=min(14.0, room))
+            except asyncio.TimeoutError:
+                notes = None
+            if notes:
+                await store.set_json("notes:last", {"city": city, "notes": notes.model_dump()})
         if notes and research.foreign(notes, prefs.currency):
             try:   # usually loaded already beside the search; wait briefly if not
                 await asyncio.wait_for(fx.ensure(http), timeout=fx.TIMEOUT)
@@ -609,6 +675,22 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                    else "Couldn't summarise the pages in time; using typical prices.", _ms(t0), "summarisePages")
         if notes:
             sources.append(f"Costs and details checked against {len(found_pages)} travel and booking sites")
+    if places_job is not None:
+        t0 = time.perf_counter()
+        yield step("itinerary", "Reading itineraries from travel sites", "running", tool="summarisePages")
+        room = started + settings.total_seconds - settings.writer_seconds - 18 - time.perf_counter()
+        try:
+            web_places = await asyncio.wait_for(places_job, timeout=max(3.0, min(16.0, room)))
+        except (asyncio.TimeoutError, Exception):
+            places_job.cancel()
+            web_places = None
+        if web_places and web_places.places:
+            await store.set_json("webplaces:last", {"city": city, "out": web_places.model_dump()})
+        yield step("itinerary", "Reading itineraries from travel sites", "done" if web_places else "skipped",
+                   f"{len(web_places.places)} places from {len(itinerary_pages)} pages" if web_places
+                   else "No itinerary pages could be read in time", _ms(t0), "summarisePages")
+    if web_places and web_places.places:
+        sources.append(f"Places recommended by {len(itinerary_pages)} travel sites")
 
     # a listing page ("events in Pune this weekend") is a lead to browse, not a stop to put in the plan
     # and a lead about another date or a festival in another month (Dev Diwali in December) is stale
@@ -617,6 +699,17 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                 and not events_tool.is_stale(f"{c.name} {c.url}", c.note, plan_days)]
     if long_stay:
         candidates += research.activity_candidates(notes, prefs.currency, {c.name.lower() for c in candidates})
+    if web_places and web_places.places:
+        have = {c.name.lower() for c in candidates}
+        web = research.web_place_candidates(web_places, city, prefs.currency, have)
+        for other in prefs.route if long_stay else []:   # the other cities of the route, each place tagged with its city
+            web += research.web_place_candidates(web_places, other, prefs.currency, have, tag=other)
+        if web and source_note == "generic":
+            # the map had nothing: plan from the places the travel sites recommend, not placeholders
+            candidates = [c for c in candidates if not c.id.startswith("gen-")] + web
+            source_note = "web"
+        else:
+            candidates += web
     candidates = planning.drop_avoided(candidates, req.avoid)   # places marked "not for me" never come back
     by_id = {c.id: c for c in candidates}
     on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
@@ -690,6 +783,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             left = trip_total * 0.2
         prefs.budget = round(left / max(1, span_days), 2)
     research_text = research.as_context(notes, currency=prefs.currency)
+    if web_places and (web_places.summary or web_places.places):
+        # what the itinerary pages say, summarised, goes to the planner as it is: it plans the days from this
+        research_text = "\n\n".join(x for x in (research_text, research.itinerary_context(web_places)) if x)
     info = results.get("persona") if isinstance(results.get("persona"), dict) else {}
     place_persona = explore.persona_line(city, info)
     log = [("geocodeCity", f"{city} centre, starting from your location" if start else f"{city} centre"),
@@ -700,6 +796,10 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     report = report_tool.build(prefs, log, candidates, place_persona)
     if prefs.request:
         report = f"Standalone request: {prefs.request}\n" + report
+    if prefs.route and long_stay and not prefs.weeks:
+        report += ("\n\nRoute, in order: " + ", then ".join([city] + prefs.route) + ". Split the days across these "
+                   "cities in this order, with a travel morning when the city changes, and use the places tagged "
+                   "with each city on its days.")
     if research_text:
         report += "\n\n" + research_text
     remembered = trip_text(trip) if trip and trip.get("city") == city and (
@@ -727,7 +827,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                             max_tokens=(min(6000, settings.compose_max_tokens + 450 * (prefs.days - 1))
                                                         if long_stay else settings.compose_max_tokens),
                                             kit=kit, report=report, days=prefs.days if long_stay else 1, follow_up=follow_up,
-                                            store=store, keep=_kept_days(follow_up, trip) if remembered else None,
+                                            store=None if new_trip else store,
+                                            keep=_kept_days(follow_up, trip) if remembered else None,
+                                            changed=_named_days(follow_up, trip) if remembered else None,
                                             label="Changing the plan" if is_edit else "Planning with tools"):
             if isinstance(item, tuple):
                 result = item[1]
@@ -781,6 +883,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     if source_note == "curated":
         sources.insert(0, "Places from a hand-picked list (live map data was unavailable)")
         plan.tradeoffs.append("Live map data was unavailable, so these come from a hand-picked list. Check hours before you go.")
+    elif source_note == "web":
+        plan.tradeoffs.append("The map had no places here, so these come from travel sites' itineraries. Each stop "
+                              "links to the page that recommends it; check hours before you go.")
     elif source_note == "generic":
         sources.insert(0, "General ideas (no place data could be reached)")
         plan.tradeoffs.append("No place data could be reached, so these are general ideas rather than named places.")
@@ -874,11 +979,13 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                  if a.startswith("No budget given") else a for a in prefs.assumptions]
             trip_total = grown
     total = trip_total if long_stay or journey else prefs.budget
+    for o in options:   # where the money goes, from each option's own stops, stay and travel
+        o.budget_breakdown = breakdown_tool.build(o, total, max(1, prefs.people))
     follow_ups = nudge_tool.build(plan, prefs, candidates, by_id, wx, budget_total=total,
                                   trip_text=req.text if journey else "",
                                   dropped=(data or {}).get("dropped") if not is_edit else None,
                                   limit=settings.max_nudges)
-    yield {"type": "plan", "plan": plan.model_dump(), "options": [o.model_dump() for o in options],
+    yield {"type": "plan", "plan": _undash(plan.model_dump()), "options": [_undash(o.model_dump()) for o in options],
            "nudges": follow_ups,
            "assumptions": prefs.assumptions,
            # the trip's whole budget goes back, never the day's share: a follow-up reads these prefs as its start
@@ -899,11 +1006,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             and left > settings.writer_seconds / 2:
         async for item in writer_agent.run(llm, prefs, plan, wx, req.text, deadline=time.perf_counter() + min(
                 left, settings.writer_seconds), max_tokens=settings.writer_max_tokens,
-                notes="\n\n".join(x for x in (research_text, remembered, _recent(req.history)) if x),
+                notes="\n\n".join(x for x in (research_text, remembered, "" if new_trip else _recent(req.history)) if x),
                 max_tools=settings.writer_max_tools):
             if isinstance(item, tuple):
                 if item[1] is not None:
-                    yield {"type": "story", **item[1].model_dump()}
+                    yield {"type": "story", **_undash(item[1].model_dump())}
                 break
             yield item
     try:
@@ -930,6 +1037,15 @@ def _kept_days(change: str, trip: dict | None) -> dict[int, list[str]]:
     if not named:
         return {}
     return {n: list(d.get("stops") or []) for n, d in enumerate(days, 1) if n not in named and d.get("stops")}
+
+
+def _named_days(change: str, trip: dict | None) -> dict[int, list[str]]:
+    """The days a follow-up names, with their old places, so the planner has to rebuild them, not hand them back."""
+    days = (trip or {}).get("days") or []
+    kept = _kept_days(change, trip)
+    if not kept:
+        return {}
+    return {n: list(d.get("stops") or []) for n, d in enumerate(days, 1) if n not in kept and d.get("stops")}
 
 
 def _by_names(names: list[str], candidates: list[Candidate]) -> list[Candidate]:

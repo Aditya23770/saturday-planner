@@ -14,7 +14,7 @@ import time
 import httpx
 
 from app.contracts.models import Preferences
-from app.contracts.tool_io import ResearchOut
+from app.contracts.tool_io import ResearchOut, WebPlacesOut
 from app.core.llm import LLMClient, LLMError
 from app.tools import fx
 from app.prompts import load
@@ -30,9 +30,24 @@ _SUMMARY_CACHE: dict[str, tuple[float, ResearchOut]] = {}
 TRAVEL_WORDS = re.compile(r"\b(flights?|airfare|fares?|hotels?|hostels?|stay|packages?|visa|trip cost|budget)\b", re.I)
 
 
+MAX_QUERIES = int(os.getenv("RESEARCH_MAX_QUERIES", "5") or 5)   # searches for a new trip, all run at once
+# how a person would put each interest into an itinerary search
+_INTEREST_WORDS = {"art": "art museums", "history": "old town history", "food": "food markets cafes",
+                   "walks": "parks walks", "views": "viewpoints", "adventure": "treks hikes",
+                   "spiritual": "temples churches", "shopping": "markets", "nightlife": "bars nightlife",
+                   "beach": "beaches", "music": "live music", "wellness": "spa", "books": "bookshops"}
+
+
+def itinerary_query(place: str, prefs: Preferences, days: int = 0) -> str:
+    words = " ".join(dict.fromkeys(_INTEREST_WORDS.get(i, i) for i in prefs.interests[:3]))
+    length = f"{days} day " if days > 1 else ""
+    return f"{place} {length}itinerary best places {words}".strip()[:160]
+
+
 def trip_queries(prefs: Preferences, origin: str, city: str) -> list[str]:
-    """One search for a trip away: what getting there, the nights and the days cost. The parser's travel query
-    wins when it gave one."""
+    """Every search a new trip away needs, in one list run at once: what getting there costs, what the nights and
+    the days cost, then an itinerary search for each city of the trip (the places to plan the days from). The
+    parser's travel query wins for getting there. Cost queries come first; itinerary queries follow."""
     asked = [q for q in (prefs.travel_queries or []) if q.strip()]
     if prefs.plan_type != "trip_away" or not city:
         return asked[:1]
@@ -46,8 +61,16 @@ def trip_queries(prefs: Preferences, origin: str, city: str) -> list[str]:
     start = f" from {origin}" if origin and origin.lower() != city.lower() else ""
     getting_there = asked[0] if asked else (f"{origin} to {city} train bus flight fare{when}" if start
                                             else f"{city} trip cost{when} flights")
-    # two searches: what getting there costs, and what the nights and the days cost there
-    return [getting_there, f"{city} budget hotel guest house price per night and food cost per day{when}"]
+    # what getting there costs and what the nights and days cost, then the places for each city of the trip
+    cities = [city] + [c for c in (prefs.route or []) if c.lower() != city.lower()]
+    first_days = min(7, max(prefs.days, 1)) if not prefs.route else 0
+    places = [itinerary_query(c, prefs, first_days if n == 0 else 0) for n, c in enumerate(cities)]
+    return ([getting_there, f"{city} budget hotel guest house price per night and food cost per day{when}"]
+            + places)[:MAX_QUERIES]
+
+
+def is_itinerary(query: str) -> bool:
+    return " itinerary best places" in query
 
 
 def clean(markdown: str, limit: int = PAGE_CHARS) -> str:
@@ -81,6 +104,27 @@ async def scrape_search(query: str, key: str, http: httpx.AsyncClient, timeout: 
     return pages
 
 
+async def places_from_pages(llm: LLMClient, prefs: Preferences, pages: list[dict], origin: str, city: str,
+                            limit_pages: int = 8) -> WebPlacesOut | None:
+    """One model call reads the itinerary pages and returns the places they recommend, each with its page. The
+    planner gets the summary and plans from these places; nothing is placed on a map by rules."""
+    pages = [p for p in pages if p.get("markdown")][:limit_pages]
+    if not pages:
+        return None
+    body = "\n\n".join(f"<page n={i + 1} url=\"{p.get('url', '')}\" title=\"{p.get('title', '')}\">\n{clean(p['markdown'], 4000)}\n</page>"
+                       for i, p in enumerate(pages))
+    route = ", ".join([city] + list(prefs.route or []))
+    user = _brief(prefs, origin, city) + f"\nCities, in order: {route}\n\nPages:\n" + body
+    try:
+        out = await llm.chat_contract(load("itinerary"), user, WebPlacesOut, max_tokens=2200,
+                                      temperature=0.1, label="itinerary")
+    except LLMError:
+        return None
+    known = {p.get("url", "") for p in pages}
+    out.places = [p for p in out.places if p.url in known]
+    return out
+
+
 def _brief(prefs: Preferences, origin: str, city: str) -> str:
     return (f"Request: {prefs.request or ''}\n"
             f"Trip: {prefs.plan_type or 'outing'} in {city}" + (f" from {origin}" if origin else "")
@@ -98,7 +142,7 @@ async def summarise(llm: LLMClient, prefs: Preferences, pages: list[dict], origi
     hit = _SUMMARY_CACHE.get(key)
     if hit and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    body = "\n\n".join(f"<page n={i + 1} url=\"{p['url']}\" title=\"{p['title']}\">\n{clean(p['markdown'])}\n</page>"
+    body = "\n\n".join(f"<page n={i + 1} url=\"{p.get('url', '')}\" title=\"{p.get('title', '')}\">\n{clean(p['markdown'])}\n</page>"
                        for i, p in enumerate(pages))
     user = _brief(prefs, origin, city) + "\n\nPages:\n" + body
     try:
@@ -248,3 +292,68 @@ def activity_candidates(notes, currency: str, have: set[str]) -> list:
                              source="web", url=p.url, note=f"Price read from {site}; check before you book."))
         have.add(name.lower())
     return out
+
+
+# what an itinerary page's kind becomes in the plan: (our category, food or activity, interest tag)
+_WEB_KIND = {"museum": ("museum", "activity", "art"), "gallery": ("gallery", "activity", "art"),
+             "market": ("market", "activity", "shopping"), "cafe": ("cafe", "food", "food"),
+             "restaurant": ("restaurant", "food", "food"), "bar": ("pub", "food", "nightlife"),
+             "park": ("park", "activity", "walks"), "viewpoint": ("viewpoint", "activity", "views"),
+             "heritage": ("heritage", "activity", "history"), "worship": ("worship", "activity", "spiritual"),
+             "trek": ("adventure", "activity", "adventure"), "peak": ("peak", "activity", "views"),
+             "lake": ("lake", "activity", "walks"), "beach": ("beach", "activity", "beach"),
+             "shop": ("market", "activity", "shopping"), "neighbourhood": ("heritage", "activity", "history"),
+             "day_trip": ("attraction", "activity", "history")}
+
+
+def _same_city(a: str, b: str) -> bool:
+    a, b = (a or "").strip().lower(), (b or "").strip().lower()
+    return not a or not b or a in b or b in a
+
+
+def web_place_candidates(out: WebPlacesOut | None, city: str, currency: str, have: set[str], tag: str = "") -> list:
+    """The places the itinerary pages recommend for this city, as candidates the planner can pick. They have no
+    map position (the plan links a map search for each), and each keeps the page it came from."""
+    import hashlib
+    from app.contracts import Candidate
+    from app.tools.costs import typical
+    rows = []
+    for p in (out.places if out else []):
+        name = p.name.strip()
+        if not _same_city(p.city, city) or name.lower() in have:
+            continue
+        cat, kind, tag = _WEB_KIND.get(p.kind, ("attraction", "activity", ""))
+        cost, minutes, indoor = typical(cat, currency)
+        if cat == "adventure":
+            minutes = max(minutes, 300)   # a trek fills most of a day
+        site = re.sub(r"^https?://(www[.])?", "", p.url).split("/")[0]
+        rows.append(Candidate(id="web-" + hashlib.sha1(f"{city}|{name}".lower().encode()).hexdigest()[:8],
+                              name=name[:80], kind=kind, category=cat,
+                              area=", ".join(x for x in (p.area, tag) if x)[:80], cost_pp=cost,
+                              duration_min=minutes, indoor=indoor, tags=[tag] if tag else [], source="web",
+                              url=p.url, note=(p.note or f"Recommended by {site}.")[:200]))
+        have.add(name.lower())
+    return rows[:30]
+
+
+def places_by_city(out: WebPlacesOut | None, cities: list[str]) -> dict[str, list[str]]:
+    """The recommended places for each of the other cities of a trip, for the week outline."""
+    got: dict[str, list[str]] = {c: [] for c in cities}
+    for p in (out.places if out else []):
+        for c in cities:
+            if p.city and _same_city(p.city, c) and p.name not in got[c]:
+                got[c].append(p.name)
+    return got
+
+
+def itinerary_context(out: WebPlacesOut | None, limit: int = 3500) -> str:
+    """The itinerary pages, summarised, for the planner: the overview, then each recommended place by city."""
+    if not out:
+        return ""
+    lines = ["What travel sites' itineraries recommend (places without a map pin are fine to plan; use their names):"]
+    if out.summary:
+        lines.append(out.summary.strip())
+    for p in out.places:
+        bits = [p.name, p.kind, p.area, p.note]
+        lines.append(f"- {p.city + ': ' if p.city else ''}" + ", ".join(b for b in bits if b))
+    return "\n".join(lines)[:limit]

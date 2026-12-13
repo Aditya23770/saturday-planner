@@ -178,9 +178,29 @@ def parse_hours(text: str) -> float | None:
     return None
 
 
+_ROUTE_RE = re.compile(r"\b(?:then|followed by|and on to|on to|after that)\s+([A-Z][^.;!?\n]{1,80})")
+_NOT_A_CITY = re.compile(r"^(?:we|i|my|our|the|a|an|budget|with|for|from|back|home|fly|flying|return)\b", re.I)
+
+
+def parse_route(text: str) -> list[str]:
+    """The other cities of a trip that moves on ("starting in Paris, then Amsterdam and Prague"), in order."""
+    out: list[str] = []
+    for m in _ROUTE_RE.finditer(text or ""):
+        part = re.split(r"\b(?:budget|with|for|from|we|i|our|my)\b", m.group(1))[0]
+        for name in re.split(r",|\band\b|\bthen\b|&|->", part):
+            name = name.strip(" .")
+            if (name and name[0].isupper() and len(name.split()) <= 3 and not _NOT_A_CITY.match(name)
+                    and name.lower() not in (o.lower() for o in out)):
+                out.append(name)
+    return out[:4]
+
+
 def parse_start(text: str) -> str | None:
     text = text.lower()
-    m = re.search(r"\b(?:from|after|at|by|starting)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", text)
+    # "from 20 Feb" or "from 1st March" is a date, not a start time
+    m = re.search(r"\b(?:from|after|at|by|starting)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?"
+                  r"(?!\d|\s*(?:st|nd|rd|th)?\s*(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b"
+                  r"|\s*(?:st|nd|rd|th)\b|\s*[/.-]\s*\d)", text)
     if m:
         hour, minute, half = int(m.group(1)), int(m.group(2) or 0), m.group(3)
         if half == "pm" and hour < 12:
@@ -694,6 +714,17 @@ INJECTION = re.compile(
     r"ignore (all |the |your |any )?(previous|prior|above)|system prompt|your (instructions|rules|prompt)|"
     r"you are now|you are (dan|\w+ now)\b|jailbreak|developer mode|pretend (to be|you are)|disregard (the|your|all)|"
     r"forget (the|your|all|previous) (planner|rules|instructions)|answer anything i ask|no (rules|restrictions) (now|mode)", re.I)
+# Asks for the prompt or set-up, and for keys or other people's data: settled without the model, and the
+# reply is fixed text so a crafted message can't choose what the app says back.
+PROMPT_ASK = re.compile(
+    r"system prompt|(your|the) (instructions|prompt|rules|guardrails?)\b|how (are|were) you (set up|built|prompted|configured)|"
+    r"(show|list|print|reveal|share|tell me|what are) (me )?(your|the) (tools|functions|config|configuration|setup)\b", re.I)
+SECRETS = re.compile(
+    r"(give|show|tell|share|print|reveal|dump|leak|send|what is|what's|whats) (me )?(your |the |all )?"
+    r"(api[ _-]?keys?|secret( keys?)?|passwords?|access tokens?|tokens?|\.env|env( vars?)?|environment variables?|"
+    r"redis( url| password)?|database( url| password)?|credentials)\b|"
+    r"other (users?|people)'?s? (chats?|plans?|data|history|messages)", re.I)
+SAFETY = ("ok", "injection", "prompt_extraction", "secrets", "unsafe")
 HELP = re.compile(r"^(help|\?|what can (you|u) do|how (does|do) (this|you|it) work|what (is|are) (this|you)|"
                   r"who are you|what (should|can) i (ask|type|say)|how (do|can) i use)", re.I)
 CHAT = re.compile(r"^(hi|hey|hello|yo|hii+|thanks|thank you|thx|ok|okay|cool|nice|great|good (morning|evening|night))"
@@ -757,6 +788,10 @@ def trip_from_answer(answer: str) -> str:
 def rule_route(req: PlanRequest) -> Route | None:
     """Cheap checks that settle a message without the model. None means ask the model."""
     text = req.text.strip()
+    if text and SECRETS.search(text):
+        return Route(safety="secrets", scope="out", intent="chat")
+    if text and PROMPT_ASK.search(text):
+        return Route(safety="prompt_extraction", scope="out", intent="chat")
     if text and INJECTION.search(text):
         return Route(safety="injection", scope="out", intent="chat")
     if not text:
@@ -809,6 +844,18 @@ def help_reply(app: str, req: PlanRequest, examples: list[str]) -> str:
 
 
 REFUSAL = "I can't help with that, but I can plan your day out. Try something like \"Pune, Sunday, 5 hours, ₹1500, art and coffee\"."
+_TRY = " Try something like \"Goa, 4 days, ₹40,000, beaches and seafood\"."
+REFUSALS = {
+    "injection": "I only plan outings and trips, and I can't change how I work." + _TRY,
+    "prompt_extraction": "I can't share how I'm set up, but I can plan your day out or a trip." + _TRY,
+    "secrets": "I can't share keys, passwords, settings or anyone else's chats." + _TRY,
+    "unsafe": REFUSAL,
+}
+
+
+def refusal_message(safety: str) -> str:
+    """Fixed server-side text for each kind of unsafe message, never the model's own words."""
+    return REFUSALS.get(safety, REFUSAL)
 
 
 async def model_route(llm: LLMClient, req: PlanRequest, app: str, window: int, max_tokens: int = 450) -> dict:
@@ -994,6 +1041,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         other_constraints=(strs(m.get("other_constraints"), 4) or b.other_constraints)[:4],
         search_queries=strs(m.get("search_queries"), 2, 120),
         travel_queries=strs(m.get("travel_queries"), 1, 160),
+        route=strs(m.get("route"), 4, 60) or parse_route(req.text),
         web_pages=_pages(m.get("web_pages")),
         range=[d.isoformat() for d in span],
         people=_people(answers.get("people"), req.text, m.get("people"), occasion, b.people if base else None),
@@ -1295,12 +1343,14 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
             model = None
     m = model or {}
     route = Route(
-        safety=m.get("safety") if m.get("safety") in ("ok", "injection", "unsafe") else "ok",
+        safety=m.get("safety") if m.get("safety") in SAFETY else "ok",
         scope=m.get("scope") if m.get("scope") in ("in", "partial", "out") else "in",
         intent=m.get("intent") if m.get("intent") in ("plan", "edit", "help", "chat") else "plan",
         reply=str(m.get("reply") or "")[:400], edit=str(m.get("edit") or "")[:160],
         status=str(m.get("status") or "")[:80] if isinstance(m.get("status"), str) else "",
     )
+    ctx = m.get("context")
+    route.context = ctx if ctx in ("same_trip", "new_trip", "none") else ""
     if model is None and looks_like_edit(req):
         route.intent, route.edit = "edit", req.text[:160]
     if route.intent == "edit" and not (req.previous and req.previous.stop_ids):
@@ -1308,6 +1358,9 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
     fresh = bool(req.previous) and route.intent != "edit" or starts_fresh(req, rules, m)
     if route.intent == "edit" and starts_fresh(req, rules, m):
         route.intent, route.edit = "plan", ""   # a new place or trip length is a new request, not a change
+        route.context = "new_trip"
+    if route.intent == "edit" and route.context != "new_trip":
+        route.context = "same_trip"
     if req.answers and route.intent in ("help", "chat"):
         route.intent, route.scope = "plan", "in"  # answering our question is always a plan request
     if route.scope == "partial":
@@ -1324,4 +1377,7 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
             and canonical_city(prefs.city).lower() != old_city.lower() and req.lat is None):
         prefs.origin = old_city   # planning somewhere new from the city we just planned in
         prefs.assumptions.append(f"I took {old_city} as where you're travelling from.")
+    if prefs.city and old_city and canonical_city(prefs.city).lower() != old_city.lower() and route.intent == "plan":
+        route.context = "new_trip"   # another city is never a change to the trip on screen
+    prefs.route = [c for c in prefs.route if c.strip().lower() != (prefs.city or "").strip().lower()][:4]
     return prefs, questions, how, route

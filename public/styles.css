@@ -266,3 +266,22 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
 .whatif { margin: 16px 0 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .whatif-title { margin: 0; width: 100%; font-size: .92rem; color: var(--muted); }
 .whatif-pill { text-align: left; white-space: normal; }
+
+/* Where your money goes: the lines read like a receipt, the chart shows each share of the whole budget */
+.money { margin: 18px 0 0; padding: 14px; border-radius: 14px; background: var(--paper); display: grid; gap: 12px; }
+.money h3 { margin: 0; font-size: 1.05rem; }
+.money-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.money-line { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; }
+.money-label { font-weight: 600; }
+.money-amount { font-variant-numeric: tabular-nums; text-align: right; }
+.money-note { grid-column: 1 / -1; color: var(--muted); font-size: .88rem; }
+.money-line.left .money-label, .money-line.left .money-amount { color: var(--ok); }
+.money-line.over .money-label, .money-line.over .money-amount { color: var(--bad, #B3261E); }
+.money-chart { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.money-bar { display: grid; grid-template-columns: minmax(90px, 34%) 1fr 3.2em; align-items: center; gap: 8px; font-size: .85rem; }
+.money-bar-label { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.money-track { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+.money-fill { display: block; height: 100%; border-radius: 5px; background: var(--accent); }
+.money-bar.left .money-fill { background: var(--ok); }
+.money-bar.over .money-fill { background: var(--bad, #B3261E); }
+.money-pct { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }

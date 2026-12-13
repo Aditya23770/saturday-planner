@@ -49,6 +49,19 @@ def _span(a: date, b: date) -> str:
     return a.strftime("%a %-d %b") if a == b else f"{a.strftime('%a %-d %b')} to {b.strftime('%a %-d %b')}"
 
 
+def week_bases(prefs: Preferences, city: str, nweeks: int) -> list[str]:
+    """For a trip across several cities, the city each week is based in, in the order they gave, spread evenly
+    from week 1 to the last week. One city for the whole stay otherwise."""
+    cities = [city] + [c for c in prefs.route if c and c.lower() != city.lower()]
+    return [cities[min(len(cities) - 1, i * len(cities) // max(1, nweeks))] for i in range(nweeks)]
+
+
+def _in_city(c: Candidate, base: str, city: str) -> bool:
+    """A candidate tagged with another city of the route (web places carry it in their area) belongs there."""
+    area = (c.area or "").lower()
+    return base.lower() in area if base.lower() != city.lower() else True
+
+
 def first_week(plan: Plan, city: str, start: date) -> WeekPlan:
     """Week one, from the days already planned: where it is and its main stops."""
     days = [plan] + list(plan.extra_days)
@@ -69,6 +82,7 @@ def rule_weeks(plan: Plan, prefs: Preferences, candidates: list[Candidate], city
     """Weeks 2 onwards from the places left over: each week gets a fair share, spread across kinds, so a week
     isn't all museums. Used when the model can't outline the weeks."""
     spans = week_spans(start, prefs.total_days)[1:]
+    bases = week_bases(prefs, city, len(spans) + 1)[1:]
     taken = set(used or ())
     left = [c for c in candidates if c.id not in taken and c.kind != "food" and c.name]
     by_kind: dict[str, list[Candidate]] = {}
@@ -82,15 +96,17 @@ def rule_weeks(plan: Plan, prefs: Preferences, candidates: list[Candidate], city
     week1 = [plan] + list(plan.extra_days)
     per_day = (sum(d.total_cost for d in week1) / max(1, len(week1))) if week1 else prefs.budget
     out: list[WeekPlan] = []
-    for i, (a, b, n) in enumerate(spans, start=2):
-        share = order[:4]
-        order = order[4:]
+    for i, ((a, b, n), base) in enumerate(zip(spans, bases), start=2):
+        share = [c for c in order if _in_city(c, base, city)][:4]
+        order = [c for c in order if c not in share]
         names = [c.name for c in share]
         short = n < 7
+        moved = base.lower() != city.lower()
         out.append(WeekPlan(
             week=i, dates=_span(a, b), days=n,
-            title=(f"A slower last stretch in {city}" if short else f"More of {city}" if names else f"Free week in {city}"),
-            base=city, highlights=names,
+            title=(f"A week in {base}" if moved else f"A slower last stretch in {city}" if short
+                   else f"More of {city}" if names else f"Free week in {city}"),
+            base=base, highlights=names,
             note=("A lighter few days with time to rest before heading home." if short else
                   "Two or three of these a day leaves room for rest and wandering." if names else
                   "Fewer new places left nearby, so keep this week loose or ask me for day trips."),
@@ -109,6 +125,11 @@ def _context(plan: Plan, prefs: Preferences, candidates: list[Candidate], city: 
              f"Spend on things to do, about {round(prefs.budget)} {prefs.currency} a day for everyone"]
     if prefs.request:
         lines.append(f"What they asked: {prefs.request[:300]}")
+    if prefs.route:
+        bases = week_bases(prefs, city, len(spans))
+        lines.append("Route, in order: " + ", then ".join([city] + prefs.route))
+        lines.append("Base for each week (keep these): " + "; ".join(
+            f"week {i} in {b}" for i, b in enumerate(bases, start=1)))
     if persona:
         lines.append(f"About {city}: {persona[:300]}")
     lines.append("Week one, already planned: " + "; ".join(
@@ -136,6 +157,7 @@ def from_model(data: dict, prefs: Preferences, city: str, start: date, week1: We
     if not isinstance(raw, list) or len(raw) < len(spans):
         return None
     seen = {h.lower() for h in week1.highlights}
+    bases = week_bases(prefs, city, len(spans) + 1)[1:] if prefs.route else []
     cap = max(prefs.budget, 1) * 7 * 3
     out: list[WeekPlan] = []
     for i, ((a, b, n), item) in enumerate(zip(spans, raw), start=2):
@@ -155,7 +177,7 @@ def from_model(data: dict, prefs: Preferences, city: str, start: date, week1: We
         except (TypeError, ValueError):
             cost = 0.0
         cost = max(0.0, min(cost, cap * n / 7))
-        out.append(WeekPlan(week=i, dates=_span(a, b), days=n, title=title, base=_clean(item.get("base"), 60) or city,
+        out.append(WeekPlan(week=i, dates=_span(a, b), days=n, title=title, base=(bases[i - 2] if bases else _clean(item.get("base"), 60) or city),
                             highlights=highlights[:5], note=_clean(item.get("note"), 200), cost=round(cost, 2),
                             planned_by="model"))
     return out

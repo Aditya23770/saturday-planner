@@ -24,6 +24,28 @@
   let moods = [];            // ids of the mood chips tapped, at most 3         // the message that started this plan, for saving and planning it again
 
   // ---------- small helpers ----------
+  // "Where your money goes": each category the plan spends on, with a note, then a bar for each against the
+  // whole budget, so the split shows at a glance. Built from the plan's own categories, so it changes per trip.
+  function moneyBreakdown(p, cur, budget) {
+    const rows = (p.budget_breakdown || []).filter((r) => r.amount > 0);
+    if (rows.length < 2) return null;
+    const whole = Math.max(budget || 0, rows.reduce((a, r) => a + (r.kind === "left" ? 0 : r.amount), 0)) || 1;
+    const pct = (v) => Math.max(1, Math.round((v / whole) * 100));
+    return el("section", { class: "money", "aria-label": "Where your money goes" },
+      el("h3", { text: "Where your money goes" }),
+      el("ul", { class: "money-lines" }, rows.map((r) => el("li", { class: `money-line ${r.kind || "spend"}` },
+        el("span", { class: "money-label", text: r.label }),
+        el("span", { class: "money-amount", text: money(r.amount, cur) }),
+        r.note && el("span", { class: "money-note", text: r.note })))),
+      el("div", { class: "money-chart", role: "img",
+        "aria-label": rows.map((r) => `${r.label} ${pct(r.amount)}%`).join(", ") },
+        rows.map((r) => el("div", { class: `money-bar ${r.kind || "spend"}` },
+          el("span", { class: "money-bar-label", text: r.label }),
+          el("span", { class: "money-track" }, el("span", { class: "money-fill", style: `width:${Math.min(100, pct(r.amount))}%` })),
+          el("span", { class: "money-pct", text: `${pct(r.amount)}%` })))),
+      el("p", { class: "hint", text: `Shares of your ${money(whole, cur)} budget, for everyone going.` }));
+  }
+
   const el = (tag, attrs = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -300,6 +322,8 @@
       d.day_label && el("p", { class: "when", text: d.day_label + (d.weather_note ? `. ${d.weather_note}` : "") }),
       el("h3", { text: d.title }), d.summary && el("p", { class: "plan-summary", text: d.summary }), stopList(d, cur, true, e))));
     if (p.backup) card.append(el("p", { class: "planb" }, el("strong", { text: "If it rains or a place is full: " }), p.backup));
+    const moneyCard = moneyBreakdown(p, cur, e.budget);
+    if (moneyCard) card.append(moneyCard);
 
     // the reasoning is there for anyone who wants it, folded away for everyone else
     const notes = el("div", { class: "notes" });

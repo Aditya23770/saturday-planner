@@ -180,7 +180,7 @@ class AskOut(Contract):
 
 class RouterOut(Contract):
     """Model call 1: safety, scope and intent, plus every preference the message states."""
-    safety: Annotated[Literal["ok", "injection", "unsafe"], BeforeValidator(_lower)] = "ok"
+    safety: Annotated[Literal["ok", "injection", "prompt_extraction", "secrets", "unsafe"], BeforeValidator(_lower)] = "ok"
     scope: Annotated[Literal["in", "partial", "out"], BeforeValidator(_lower)] = "in"
     intent: Annotated[Literal["plan", "edit", "help", "chat"], BeforeValidator(_lower)] = "plan"
     reply: Text(600) = ""
@@ -219,6 +219,10 @@ class RouterOut(Contract):
                          BeforeValidator(_blank_none)] = None
     country: Annotated[Text(60) | None, BeforeValidator(_blank_none)] = None
     travel_queries: Annotated[StrList, BeforeValidator(_cap(1))] = []
+    # whether the earlier turns belong to this request: decided here, so later layers never guess
+    context: Annotated[Literal["same_trip", "new_trip", "none"] | None, BeforeValidator(_lower),
+                       BeforeValidator(_blank_none)] = None
+    route: Annotated[StrList, BeforeValidator(_list), BeforeValidator(_cap(4))] = []   # the other cities, in order
 
 
 class PickRow(Contract):
@@ -644,6 +648,31 @@ Currency = Annotated[str, BeforeValidator(_currency), Field(min_length=3, max_le
 class ResearchFact(Contract):
     text: Text(220, min_length=3)
     url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
+
+
+class WebPlace(Contract):
+    """One place an itinerary page recommends, as the page names it."""
+    name: Text(80, min_length=2)
+    city: Text(60) = ""
+    kind: Annotated[str, BeforeValidator(_lower), Field(max_length=20)] = "other"
+    area: Text(60) = ""
+    note: Text(200) = ""
+    url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
+
+
+def _web_places(n: int):
+    def f(value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        return [x for x in value if isinstance(x, dict) and str(x.get("name") or "").strip()
+                and str(x.get("url") or "").startswith("http")][:n]
+    return f
+
+
+class WebPlacesOut(Contract):
+    """What the itinerary pages recommend, for the planner to plan from."""
+    summary: Text(3000) = ""
+    places: Annotated[list[WebPlace], BeforeValidator(_web_places(40))] = []
 
 
 class ResearchFare(Contract):

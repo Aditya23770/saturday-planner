@@ -151,7 +151,7 @@ def trip_text(trip: dict | None) -> str:
     """The trip on screen in a few lines, for the planner's context."""
     if not trip or not trip.get("days"):
         return ""
-    asked = f", first asked as: \"{trip['ask']}\"" if trip.get("ask") else ""
+    asked = f", last asked as: \"{trip['ask']}\"" if trip.get("ask") else ""
     lines = [f"The trip on screen ({len(trip['days'])} of {trip.get('days_asked', len(trip['days']))} days asked{asked})."
              " Keep every day the change doesn't name as it is, with the same places:"]
     for n, d in enumerate(trip["days"], 1):
