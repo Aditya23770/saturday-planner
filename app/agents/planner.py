@@ -13,9 +13,11 @@ should fall back to the rule-based planner.
 import asyncio
 import inspect
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 from pydantic import ValidationError
 
@@ -30,6 +32,7 @@ from app.contracts import (
     schema_text,
 )
 from app.core.llm import BadJSON, LLMClient, LLMError, extract_json
+from app.core.store import trip_text
 from app.tools import explore, fx, planning
 from app.tools.preferences import fmt_money
 
@@ -46,8 +49,10 @@ TOOLS = {
     "addPlaces": "Putting found places on the map",
     "getPlaceSummary": "Reading what the place is about",
     "convertCurrency": "Converting a price to your currency",
+    "recallSession": "Reading what we talked about",
+    "findLocalSpecials": "Looking up what's worth eating and buying there",
 }
-EXPLORE = {"findNearby", "searchWeb", "addPlaces", "getPlaceSummary"}
+EXPLORE = {"findNearby", "searchWeb", "addPlaces", "getPlaceSummary", "findLocalSpecials"}
 _TOOL = re.compile(r"<tool\s+name\s*=\s*[\"']?([A-Za-z_]+)[\"']?\s*>(.*?)(?:</tool>|$)", re.S)
 _FINAL = re.compile(r"<final>(.*?)(?:</final>|$)", re.S)
 _THOUGHT = re.compile(r"<thought>(.*?)</thought>", re.S)
@@ -91,10 +96,15 @@ def parse_turn(text: str) -> Turn:
     return Turn("final", data=None, thought=thought, raw=text)
 
 
+_trace = logging.getLogger("saunter.trace")
+
+
 def _step(sid: str, label: str, status: str, detail: str = "", ms: int | None = None, tool: str = "") -> dict:
     event = {"type": "step", "id": sid, "label": label, "status": status, "detail": detail, "tool": tool}
     if ms is not None:
         event["ms"] = ms
+    if status != "running":   # the planner's steps in the server logs too, so a fallback can be traced
+        _trace.info("step %s %s %s%s", sid, status, (detail or "")[:200], f" ({ms} ms)" if ms is not None else "")
     return event
 
 
@@ -123,8 +133,9 @@ def _many(one, many, cap: int = BATCH) -> list:
 
 class Toolbox:
     def __init__(self, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str,
-                 kit: explore.Kit | None = None):
+                 kit: explore.Kit | None = None, store=None):
         self.prefs, self.weather, self.city = prefs, weather, city
+        self.store = store if store is not None and store.on else None   # this conversation's own memory
         self.candidates = candidates          # the orchestrator's own list: places added here reach the plan
         self.by_id = {c.id: c for c in candidates}
         self.wd = planning.weekday(prefs)
@@ -194,6 +205,38 @@ class Toolbox:
                          "Use addPlaces with the names that fit to put them on the map.")
         return "\n".join(parts)
 
+    async def findLocalSpecials(self, city: str = "", cities=None, **_) -> str:
+        """What each city is famous to eat, buy and do, from travel pages, all at once: {"cities": ["Paris",
+        "Prague"]}. One search credit per city. Use it to fill a day's meal, a paid experience, and the extras."""
+        wanted = [str(c).strip()[:60] for c in _many(city, cities) if str(c).strip()] or [self.city]
+        room = max(0, self.kit.searches_left)
+        run_now, skipped = wanted[:room], wanted[room:]
+        if not run_now:
+            return "No web search is left for this plan. Use the places and pages you have."
+        outs = await asyncio.gather(*(explore.local_specials(self.kit, c, self.prefs.interests) for c in run_now),
+                                    return_exceptions=True)
+        good = [o for o in outs if isinstance(o, dict) and "error" not in o]
+        if any(fx.has_foreign(p["excerpt"]) for o in good for p in o["pages"]):
+            await fx.ensure(self.kit.http)
+        cur = self.prefs.currency or "INR"
+        parts = []
+        for c, out in zip(run_now, outs):
+            if isinstance(out, BaseException):
+                parts.append(f"{c}: the search failed ({out.__class__.__name__}).")
+                continue
+            if "error" in out:
+                parts.append(f"{c}: {out['error']}")
+                continue
+            pages = "\n".join(f"- {p['title']} ({p['url']}): {fx.annotate(p['excerpt'], cur)}" for p in out["pages"])
+            parts.append(f"{c}, what to eat, buy and do:\n{pages or '- no pages'}")
+        if skipped:
+            parts.append(f"Not searched, no credits left: {', '.join(skipped)}.")
+        if good:
+            parts.append("Put the best finds in extras (title, kind, city, why, where, price_note as the page gives it,"
+                         " url of that page). A named restaurant or shop you want on a day goes in with addPlaces"
+                         " and its city first.")
+        return "\n".join(parts)
+
     async def convertCurrency(self, amount=None, items=None, **args) -> str:
         """Prices from pages in the plan's currency, at today's rate, all in one call:
         {"items": [{"amount": 27, "from": "USD"}, {"amount": 90, "from": "MYR"}]}. One rate fetch serves them all."""
@@ -219,12 +262,13 @@ class Toolbox:
                          f"No rate for {frm or 'that currency'}. Leave that price out rather than guess it.")
         return "\n".join(lines)
 
-    async def addPlaces(self, names=None, interest: str = "", **_) -> str:
+    async def addPlaces(self, names=None, interest: str = "", city: str = "", **_) -> str:
         rows = names if isinstance(names, list) else ([names] if isinstance(names, str) and names else [])
         rows = rows or self.kit.found_names
         if not rows:
             return "Give names, for example {\"names\": [\"Kashi Vishwanath Temple\"], \"interest\": \"spiritual\"}."
-        found = await explore.add_places(self.kit, rows, str(interest or "").lower().strip(), self._known())
+        found = await explore.add_places(self.kit, rows, str(interest or "").lower().strip(), self._known(),
+                                         city=str(city or "").strip()[:60])
         new = self._add(found)
         if not new:
             return "None of those names could be placed near the city. Plan with the places you have."
@@ -322,12 +366,42 @@ class Toolbox:
             return "OK: within budget, time and every constraint."
         return "\n".join(f"- {i.severity}: {i.message}" for i in issues)
 
+    async def recallSession(self, key: str = "", keys=None, **_) -> str:
+        """This conversation's own memory: {"keys": ["trip", "turns"]}. With no keys, lists what is saved."""
+        wanted = [str(k).strip() for k in _many(key, keys) if str(k).strip()]
+        if not wanted:
+            names = sorted({n.split(":")[0] for n in await self.store.names()})
+            return ("Saved for this conversation: " + ", ".join(names) + ". Ask for trip or turns."
+                    if names else "Nothing saved for this conversation yet.")
+        parts = []
+        for k in wanted:
+            if k == "turns":
+                rows = await self.store.turns()
+                parts.append("Recent turns:\n" + "\n".join(f"- {t['role']}: {t['text'][:240]}" for t in rows)
+                             if rows else "No earlier turns.")
+            elif k == "trip":
+                trip = await self.store.get_json("trip")
+                other = (trip or {}).get("city", "")
+                if trip and other and other.strip().lower() != str(self.city or "").strip().lower():
+                    # an earlier trip somewhere else is not this plan: keeping its days would leak it in
+                    parts.append(f"The last trip was for {other}, a different place, so it does not apply. "
+                                 f"Plan {self.city} fresh.")
+                else:
+                    parts.append(trip_text(trip) or "No trip saved yet.")
+            else:
+                value = await self.store.get_json(k)
+                parts.append(f"{k}: " + (json.dumps(value, ensure_ascii=False, default=str)[:1500]
+                                         if value is not None else "nothing saved"))
+        return "\n".join(parts)[:3000]
+
+    def _offered(self) -> list[str]:
+        return [t for t in TOOLS if (t not in EXPLORE or self.kit is not None)
+                and (t != "recallSession" or self.store is not None)]
+
     async def call(self, name: str, args: dict, seconds: float = 10.0) -> str:
-        fn = getattr(self, name, None) if name in TOOLS else None
-        if name in EXPLORE and self.kit is None:
-            fn = None
+        fn = getattr(self, name, None) if name in self._offered() else None
         if fn is None:
-            names = [t for t in TOOLS if t not in EXPLORE or self.kit is not None]
+            names = self._offered()
             return f"There is no tool called {name}. Tools: {', '.join(names)}."
         try:
             result = fn(**{k: v for k, v in (args or {}).items() if isinstance(k, str)})
@@ -338,6 +412,128 @@ class Toolbox:
             return f"{name} took too long. Plan with what you have."
         except Exception as exc:   # a tool must never crash the loop: tell the model and go on
             return f"{name} failed ({exc.__class__.__name__}). Try other arguments or send <final>."
+
+
+def _day_problems(data: dict, prefs: Preferences, by_id: dict, weather: dict, city: str, days: int) -> list[Issue]:
+    """What is wrong with days 2 to N of a stay: a day missing, too few places, a place used twice, or a day that
+    breaks a limit on its own date. Day 1 is checked by the main check."""
+    opts = planning.options_of(data)
+    out: list[Issue] = []
+    if len(opts) < days:
+        out.append(Issue(code="missing_days", severity="error",
+                         message=f"You sent {len(opts)} of the {days} days. Send all {days}. If the places run thin, "
+                                 "make a lighter day with rest time, or search wider for more places."))
+    used: set[str] = set()
+    start = date.fromisoformat(prefs.date) if prefs.date else None
+    food_listed = any(c.kind == "food" for c in by_id.values())
+    for k, opt in enumerate(opts[:days], start=1):
+        picks, unknown = planning.picks_from_model(opt, by_id)
+        repeats = [p[0].name for p in picks if p[0].id in used]
+        used |= {p[0].id for p in picks}
+        if food_listed and picks and not any(p[0].kind == "food" for p in picks):
+            # a day away needs a proper meal; the basics only cover breakfast, water and local rides
+            out.append(Issue(code="no_meal", severity="error",
+                             message=f"Day {k} has no meal. Add a lunch or dinner place from the list."))
+        if k == 1:
+            continue
+        if unknown:
+            out.append(Issue(code="unknown_place", severity="error",
+                             message=f"Day {k} uses places not in the list: {', '.join(unknown[:3])}."))
+        if repeats:
+            out.append(Issue(code="duplicate", severity="error",
+                             message=f"Day {k} repeats places from an earlier day: {', '.join(repeats[:3])}."))
+        fresh = [p for p in picks if p[0].name not in repeats]
+        if len(fresh) < 2:
+            out.append(Issue(code="too_few", severity="error", message=f"Day {k} has fewer than 2 new places."))
+            continue
+        dp = prefs.model_copy(deep=True)
+        if start:
+            d = start + timedelta(days=k - 1)
+            dp.date, dp.day_label = d.isoformat(), d.strftime("%A %-d %b")
+        draft = planning.schedule(planning._fit_time(fresh, dp, city), dp, city)
+        out += [Issue(code=i.code, severity="error", message=f"Day {k}: {i.message}")
+                for i in planning.validate(draft, dp, by_id, weather)
+                if i.severity == "error" and i.code not in ("missing_interest", "rain_clash")]
+    return out
+
+
+def kept_day_problems(data: dict, keep: dict[int, list[str]], by_id: dict[str, Candidate]) -> list[Issue]:
+    """The days a follow-up did not name keep their places: all but one of them may stay, never fewer."""
+    out = []
+    opts = planning.options_of(data)
+    for k, names in sorted(keep.items()):
+        if not names:
+            continue
+        got = set()
+        if k - 1 < len(opts):
+            picks, _ = planning.picks_from_model(opts[k - 1], by_id)
+            got = {c.name.strip().lower() for c, _, _ in picks}
+        kept = [n for n in names if n.strip().lower() in got]
+        if len(kept) < max(1, len(names) - 1):
+            out.append(Issue(code="changed_kept_day", severity="error",
+                             message=f"Day {k} was not part of the change; keep its places: {', '.join(names[:5])}."))
+    return out
+
+
+def changed_day_problems(data: dict, changed: dict[int, list[str]], by_id: dict[str, Candidate]) -> list[Issue]:
+    """A day the follow-up names has to change: at least half of its places are new, or it isn't rebuilt."""
+    out = []
+    opts = planning.options_of(data)
+    for k, names in sorted(changed.items()):
+        if not names or k - 1 >= len(opts):
+            continue
+        picks, _ = planning.picks_from_model(opts[k - 1], by_id)
+        got = [c.name.strip().lower() for c, _, _ in picks]
+        old = {n.strip().lower() for n in names}
+        new = [g for g in got if g not in old]
+        if got and len(new) * 2 < len(got):
+            out.append(Issue(code="unchanged_named_day", severity="error",
+                             message=f"Day {k} is the day they asked to change; rebuild it around the change with "
+                                     f"mostly new places, not {', '.join(names[:4])}."))
+    return out
+
+
+def route_day_problems(data: dict, prefs: Preferences, by_id: dict, city: str, days: int) -> list[Issue]:
+    """A trip through several cities: each day stays in one city, the cities come in the order asked, and every
+    city that has places gets at least one day."""
+    from app.tools.planning import city_of
+    route = [city] + [c for c in (prefs.route or []) if c.lower() != city.lower()]
+    if len(route) < 2 or days < 2:
+        return []
+    order = {c.lower(): n for n, c in enumerate(route)}
+    out: list[Issue] = []
+    seen_at: list[int] = []
+    covered: set[str] = set()
+    for k, opt in enumerate(planning.options_of(data)[:days], start=1):
+        picks, _ = planning.picks_from_model(opt, by_id)
+        here = list(dict.fromkeys(city_of(p[0], city) for p in picks))
+        covered |= {h.lower() for h in here}
+        if len(here) > 1:
+            out.append(Issue(code="mixed_cities", severity="error",
+                             message=f"Day {k} mixes {' and '.join(here)}. Keep each day in one city; the move to "
+                                     "the next city is the morning of its first day."))
+            continue
+        if here:
+            seen_at.append(order.get(here[0].lower(), 0))
+    if seen_at != sorted(seen_at):
+        out.append(Issue(code="route_order", severity="error",
+                         message="The cities are out of order. Go " + ", then ".join(route) + ", each on days in a row."))
+    have = {city_of(c, city).lower() for c in by_id.values()}
+    missing = [c for c in route if c.lower() not in covered and c.lower() in have]
+    if missing and days >= len(route):
+        out.append(Issue(code="missing_city", severity="error",
+                         message=f"{', '.join(missing)} has no day. Give every city of the route its days, using the"
+                                 " places tagged with that city."))
+    return out
+
+
+def budget_gap(data: dict, prefs: Preferences, by_id: dict, city: str, days: int) -> tuple[float, float]:
+    """What the days spend on places, for everyone, against the money set aside for the days."""
+    spent = 0.0
+    for opt in planning.options_of(data)[:days]:
+        picks, _ = planning.picks_from_model(opt, by_id)
+        spent += sum(p[0].cost_pp for p in picks) * max(1, prefs.people)
+    return spent, prefs.budget * days
 
 
 # ---------- the loop ----------
@@ -354,19 +550,23 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
               persona: str = "", change: str = "", on_screen: list[str] | None = None, options: int = 1,
               max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
               label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = "", days: int = 1,
-              follow_up: str = ""):
-    box = Toolbox(prefs, candidates, weather, city, kit)
+              follow_up: str = "", store=None, keep: dict[int, list[str]] | None = None,
+              changed: dict[int, list[str]] | None = None):
+    box = Toolbox(prefs, candidates, weather, city, kit, store)
     n = 1 if change else max(1, min(options, 7 if days > 1 else 3))
     context = planning.compose_input(prefs, candidates, weather, change, on_screen)
     if report:
         context = report + "\n\n" + context
     if kit is None:
         context += "\nOnly getActivityOptions, getFoodOptions, estimateCost and validatePlan are available now."
+    if box.store is not None:
+        context += ("\nrecallSession is available: this conversation's saved trip and recent turns, if you need"
+                    " more than the context shows.")
     if days > 1 and not change:
         context += (f"\nThis is a {days}-day stay. Send one option per day, in order (option 1 is day 1), up to {days}."
-                    " No place on two days. The budget and time above are for each day."
-                    + (" If the places worth seeing fit well in fewer days, send fewer and say so in day 1's tradeoffs."
-                       if days >= 5 else f" Send all {days} days; search wider for more places if you need them."))
+                    " No place on two days. The budget and time above are for each day. You own every day: if the places run"
+                    " thin, make a lighter day with rest or free time rather than leaving a day out."
+                    f" Send all {days} days; search wider for more places if you need them.")
     if follow_up:
         context += (f"\nThis is a follow-up on the trip they already have. They said: \"{follow_up}\". Plan every day"
                     " again with that change made, and keep what they didn't ask to change.")
@@ -381,17 +581,19 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
     t0 = time.perf_counter()
     tools_used, seen, empties, fixes, steps = 0, set(), 0, 0, 0
     nudged = False
+    budget_nudged = False   # one push to use the money the days leave over, never more
+    best: Result | None = None   # a plan that already passed every check, kept if the push goes wrong
     contract_fixes = check_fixes = 0
     while True:
         if steps >= max_steps:
             yield _step("repair", f"Still not right after {fixes} fixes", "fallback",
                         "Switching to the rule-based planner, which enforces every limit.", None, "generateFinalPlan")
-            yield ("final", None)
+            yield ("final", best)
             return
         if time.perf_counter() > deadline:
             yield _step("draft", label, "fallback", "Took too long. Switching to the rule-based planner.",
                         _ms(t0), "planner")
-            yield ("final", None)
+            yield ("final", best)
             return
         try:
             text = await asyncio.wait_for(
@@ -401,11 +603,11 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         except asyncio.TimeoutError:
             yield _step("draft", label, "fallback", "The model took too long. Switching to the rule-based planner.",
                         _ms(t0), "planner")
-            yield ("final", None)
+            yield ("final", best)
             return
         except LLMError as exc:
             yield _step("draft", label, "fallback", f"{exc} Switching to the rule-based planner.", _ms(t0), "planner")
-            yield ("final", None)
+            yield ("final", best)
             return
         steps += 1
         turn = parse_turn(text)
@@ -414,7 +616,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
             if empties >= 2:
                 yield _step("draft", label, "fallback", "The model went quiet. Switching to the rule-based planner.",
                             _ms(t0), "planner")
-                yield ("final", None)
+                yield ("final", best)
                 return
             continue
         messages.append({"role": "assistant", "content": text[:4000]})
@@ -429,7 +631,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
                 if nudged:   # second time without a final: give up on the model
                     yield _step("draft", label, "fallback", "The planner kept calling tools. Switching to rules.",
                                 _ms(t0), "planner")
-                    yield ("final", None)
+                    yield ("final", best)
                     return
                 nudged = True
                 continue
@@ -458,7 +660,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
             if contract_fixes > retries:   # a broken answer gets the layer's retries (PLANNER_RETRIES), no more
                 yield _step("draft", label, "fallback", f"The plan format was still broken ({problem}). "
                             "Switching to the rule-based planner.", _ms(t0), "planner")
-                yield ("final", None)
+                yield ("final", best)
                 return
             llm.usage.contract_retries += 1
             messages.append({"role": "user", "content": f"<observation>Your final answer broke the plan format: "
@@ -477,14 +679,61 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         clabel = "Checking the plan" if fixes == 0 else "Re-checking the plan"
         yield _step(cid, clabel, "running", tool="validatePlan")
         t1 = time.perf_counter()
-        issues = planning.validate(plan, prefs, box.by_id, weather)
+        later = [c for opt in planning.options_of(data)[1:days] for c, _, _ in planning.picks_from_model(opt, box.by_id)[0]
+                 ] if days > 1 else []
+        issues = planning.validate(plan, prefs, box.by_id, weather, elsewhere=later)
         issues += [Issue(code="unknown_place", severity="error", message=f"'{u}' is not one of the listed places.")
                    for u in unknown]
         if not picks:
             issues.append(Issue(code="no_stops", severity="error", message="The plan has no stops from the list."))
         plan.issues = issues
         errors = [i for i in issues if i.severity == "error"]
-        if not errors:
+        # a stay of several days: the planner owns every day, so its later days are held to the checks too
+        day_errors = _day_problems(data, prefs, box.by_id, weather, city, days) if days > 1 and not change else []
+        if keep and days > 1:   # a follow-up that names some days leaves the other days as they were
+            day_errors = day_errors + kept_day_problems(data, keep, box.by_id)
+        if changed and days > 1:   # and the days it names are rebuilt, not handed back as they were
+            day_errors = day_errors + changed_day_problems(data, changed, box.by_id)
+        if prefs.route and days > 1 and not change and not prefs.weeks:   # several cities: one a day, in order
+            day_errors = day_errors + route_day_problems(data, prefs, box.by_id, city, days)
+        if not errors and day_errors and (check_fixes >= retries or steps >= max_steps
+                                          or time.perf_counter() > deadline - 20):
+            # day 1 is good and there's no room for another fix: keep the planner's days; each later day that
+            # still fails is checked again on its own and rebuilt from the places left, not the whole trip
+            day_errors = []
+        if not errors and day_errors:
+            errors = day_errors
+        elif not errors and not budget_nudged and days > 1 and not change and not prefs.budget_assumed and (
+                steps < max_steps - 2 and check_fixes < retries and time.perf_counter() < deadline - 30):
+            # every check passes; a trip that leaves much of its money for the days unused is sent back once to
+            # look up what the place is famous to eat, buy and do, and to use it
+            spent, room_left = budget_gap(data, prefs, box.by_id, city, days)
+            extras = (data or {}).get("extras") or []
+            if room_left > 0 and (spent < 0.6 * room_left or (not extras and spent < 0.85 * room_left)):
+                budget_nudged = True
+                best = Result(data=data, plan=plan, picks_count=len(picks), options=n_opts)
+                cur = prefs.currency or "INR"
+                cities = ", ".join([city] + [c for c in (prefs.route or []) if c.lower() != city.lower()])
+                search = (f" Call findLocalSpecials for {cities} first." if kit is not None and kit.searches_left > 0
+                          else "")
+                yield _step(cid, clabel, "done", "Within budget, time and your constraints", _ms(t1), "validatePlan")
+                yield _step(f"budget{fixes}", "Making the most of the budget", "running",
+                            f"{fmt_money(room_left - spent, cur)} left for the days", tool="planner")
+                messages.append({"role": "user", "content": (
+                    f"<observation tool=\"validatePlan\">Every check passes, but the days spend "
+                    f"{fmt_money(spent, cur)} of the {fmt_money(room_left, cur)} set aside for them, so "
+                    f"{fmt_money(room_left - spent, cur)} sits unused. They want to explore and try new things with "
+                    f"it.{search} Then rebuild the days: a proper lunch or dinner at a good local place every day, a "
+                    "paid experience where it fits (a guided tour, a class, a show, a food walk, a famous museum) "
+                    "over another free stop, and put the best things to eat, buy and try in extras: famous dishes, "
+                    "what the place is known to sell (gadgets, books, antiques, auctions, crafts, fashion), matched "
+                    "to their interests. Keep every limit and send <final> again with every day.</observation>")})
+                continue
+            yield _step(cid, clabel, "done", "Within budget, time and your constraints" + (
+                f" ({len(issues)} note{'s' if len(issues) != 1 else ''})" if issues else ""), _ms(t1), "validatePlan")
+            yield ("final", Result(data=data, plan=plan, picks_count=len(picks), options=n_opts))
+            return
+        elif not errors:
             yield _step(cid, clabel, "done", "Within budget, time and your constraints" + (
                 f" ({len(issues)} note{'s' if len(issues) != 1 else ''})" if issues else ""), _ms(t1), "validatePlan")
             yield ("final", Result(data=data, plan=plan, picks_count=len(picks), options=n_opts))
@@ -495,12 +744,13 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         if check_fixes > retries:   # a planner that can't pass the checks after its retries hands over in time
             yield _step("draft", label, "fallback", f"The plan still broke the checks after {retries} "
                         f"retr{'y' if retries == 1 else 'ies'}. Switching to the rule-based planner.", _ms(t0), "planner")
-            yield ("final", None)
+            yield ("final", best)
             return
         if steps >= max_steps:
             continue   # the cap check at the top reports the fallback
         yield _step(f"revise{fixes}", "Fixing the plan", "running",
                     f"Asking the planner to fix {len(errors)} problem{'s' if len(errors) != 1 else ''}", tool="planner")
         feedback = "\n".join(f"- {e.message}" for e in errors)
-        messages.append({"role": "user", "content": f"<observation tool=\"validatePlan\">Option 1 broke these checks:\n"
+        which = "These days broke the checks" if errors is day_errors else "Option 1 broke these checks"
+        messages.append({"role": "user", "content": f"<observation tool=\"validatePlan\">{which}:\n"
                          f"{feedback}\nFix exactly these and send <final> again with every option.</observation>"})

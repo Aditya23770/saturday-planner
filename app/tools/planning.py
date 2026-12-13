@@ -43,6 +43,14 @@ RIDE_SEATS = 3  # people who share one ride
 
 # ---------- time helpers ----------
 
+
+def city_of(c: Candidate, city: str) -> str:
+    """The city a place belongs to on a trip of several cities: its city tag, else the trip's first city."""
+    for t in c.tags or []:
+        if t.startswith("city:") and t[5:].strip():
+            return t[5:].strip()
+    return city
+
 def to_min(hhmm: str) -> int:
     h, m = hhmm.split(":")
     return int(h) * 60 + int(m)
@@ -98,7 +106,7 @@ def schedule(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: 
             open_note=f"Open until {until}" if until else "",
             candidate_id=c.id, start=to_hhmm(start), end=to_hhmm(clock), title=c.name, kind=c.kind,
             category=c.category, area=c.area, cost=cost, travel_min=travel_min, travel_cost=fare * rides,
-            why=why.strip(), map_url=map_link(c.name, c.lat, c.lon, city), source=c.source, url=c.url,
+            why=why.strip(), map_url=map_link(c.name, c.lat, c.lon, city_of(c, city)), source=c.source, url=c.url,
             place=c,
         ))
         prev = c
@@ -133,7 +141,8 @@ def serves_must(c: Candidate, prefs: Preferences) -> bool:
     return False
 
 
-def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], weather: dict) -> list[Issue]:
+def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], weather: dict,
+             elsewhere: list[Candidate] | None = None) -> list[Issue]:
     issues: list[Issue] = []
     wd = weekday(prefs)
 
@@ -195,7 +204,8 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
         must = any(MUST_CHECK.get(m, ("",))[0] == interest for m in prefs.must_include)
         pool_ok = [c for c in candidates.values() if c.cost_pp * people <= budget] if must else affordable
         options = [c for c in pool_ok if covers(c, interest)]
-        if cats and options and not any(covers(c, interest) for c in used) and prefs.hours >= 3:
+        # on a stay of several days, an interest another day covers is covered for the trip
+        if cats and options and not any(covers(c, interest) for c in used + list(elsewhere or [])) and prefs.hours >= 3:
             fits = min(c.cost_pp for c in options) * people <= room
             add("missing_interest", "error" if fits and interest not in prefs.inferred else "warning",
                 f"You asked for {interest}, and there are options for it nearby, but no stop covers it."
@@ -608,6 +618,31 @@ def sunrise_start(sun: dict, spot: Candidate, before: int = 20) -> str:
     return to_hhmm(arrive)
 
 
+def _event_at_its_time(plan: Plan, prefs: Preferences, city: str) -> Plan:
+    """An event with a start time ("from 7:30 PM") goes last in the day and begins at that time, never in the
+    afternoon before it has started. The wait before it is free time, so the day's active hours stay as planned."""
+    idx = next((i for i, s in enumerate(plan.stops) if s.place is not None and s.place.kind == "event"
+                and s.place.opens), None)
+    if idx is None:
+        return plan
+    stop = plan.stops[idx]
+    opens = to_min(stop.place.opens)
+    if to_min(stop.start) >= opens - 15:
+        stop.timing_note = stop.timing_note or f"Starts at {to_hhmm(opens)}."
+        return plan
+    if len(plan.stops) > 1:
+        order = [s for i, s in enumerate(plan.stops) if i != idx] + [stop]
+        plan = _replan(plan, order, prefs, city)
+    last = plan.stops[-1]
+    length = max(30, to_min(last.end) - to_min(last.start))
+    begin = max(to_min(last.start), opens)
+    if begin + length > 24 * 60 - 1:
+        length = max(30, 24 * 60 - 1 - begin)
+    last.start, last.end = to_hhmm(begin), to_hhmm(begin + length)
+    last.timing_note = f"Starts at {to_hhmm(opens)}, so it closes the day."
+    return plan
+
+
 def time_specials(plan: Plan, prefs: Preferences, city: str, sun: dict, by_id: dict[str, Candidate],
                   weather: dict) -> Plan:
     """Put each place at the time it is known for. A sunset stop moves to the slot nearest sunset when the
@@ -634,6 +669,7 @@ def time_specials(plan: Plan, prefs: Preferences, city: str, sun: dict, by_id: d
                 if not errors and gap < best_gap:
                     best, best_gap = trial, gap
             plan = best
+    plan = _event_at_its_time(plan, prefs, city)
     for s in plan.stops:
         when = s.place.best_time if s.place is not None else ""
         start, end = to_min(s.start), to_min(s.end)

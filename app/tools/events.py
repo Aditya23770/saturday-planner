@@ -35,6 +35,21 @@ TRAVEL_SITES = ("ixigo.", "makemytrip.", "skyscanner.", "kayak.", "cheapflights.
                 "booking.com", "agoda.", "airbnb.", "yatra.", "easemytrip.", "trip.com", "thrillophilia.",
                 "traveltriangle.", "pickyourtrail.", "tripadvisor.", "momondo.", "google.com/travel")
 LISTICLE = re.compile(r"\b(best|top \d+|restaurants|places to (visit|eat)|things to do|to visit)\b", re.I)
+CLOCK = re.compile(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b", re.I)
+
+
+def start_time(text: str) -> str:
+    """The time an event starts, when its title or snippet gives one ("from 7:30 PM", "8pm onwards"), as HH:MM."""
+    m = CLOCK.search(text or "")
+    if not m:
+        return ""
+    hour, minute = int(m.group(1)), int(m.group(2) or 0)
+    if not (1 <= hour <= 12 and minute < 60):
+        return ""
+    hour = hour % 12 + (12 if m.group(3).lower() == "pm" else 0)
+    return f"{hour:02d}:{minute:02d}"
+
+
 TRAVEL_QUERY = re.compile(r"\b(flights?|airfare|hotels?|hostels?|stays?|packages?|visa)\b", re.I)
 
 
@@ -221,7 +236,10 @@ async def search_events(city: str, interests: list[str], day: str, currency: str
         if not url.startswith("http") or not title or NOISE.search(title) or url in seen or is_travel_page(title, url):
             continue
         seen.add(url)
+        begins = start_time(f"{title} {row.get('snippet') or ''}")
+        hour = int(begins[:2]) if begins else -1
         out.append(Candidate(
+            opens=begins, best_time="night" if hour >= 19 else "evening" if hour >= 16 else "",
             id="evt-" + hashlib.sha1(url.encode()).hexdigest()[:8], name=title[:90], kind="event", category="event",
             cost_pp=cost, duration_min=minutes, indoor=True, source=provider, url=url[:300],
             note=(row.get("snippet") or "")[:260],

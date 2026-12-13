@@ -43,6 +43,11 @@ def _blank_none(value: Any) -> Any:
     return None if isinstance(value, str) and value.strip().lower() in ("", "null", "none", "unknown") else value
 
 
+def _clamp_days(value: Any) -> Any:
+    """A stay longer than we plan is still a stay: keep it in range rather than fail the whole reply."""
+    return max(1, min(90, value)) if isinstance(value, int) and not isinstance(value, bool) else value
+
+
 def _cap(n: int):
     return lambda v: v[:n] if isinstance(v, list) else v
 
@@ -175,7 +180,7 @@ class AskOut(Contract):
 
 class RouterOut(Contract):
     """Model call 1: safety, scope and intent, plus every preference the message states."""
-    safety: Annotated[Literal["ok", "injection", "unsafe"], BeforeValidator(_lower)] = "ok"
+    safety: Annotated[Literal["ok", "injection", "prompt_extraction", "secrets", "unsafe"], BeforeValidator(_lower)] = "ok"
     scope: Annotated[Literal["in", "partial", "out"], BeforeValidator(_lower)] = "in"
     intent: Annotated[Literal["plan", "edit", "help", "chat"], BeforeValidator(_lower)] = "plan"
     reply: Text(600) = ""
@@ -205,7 +210,7 @@ class RouterOut(Contract):
     web_pages: Annotated[int | None, Field(ge=0, le=3)] = None
     trip: Annotated[Literal["city", "day_trip", "weekend"] | None, BeforeValidator(_trip_kind), BeforeValidator(_lower),
                     BeforeValidator(_blank_none)] = None
-    days: Annotated[int | None, Field(ge=1, le=14)] = None
+    days: Annotated[int | None, Field(ge=1, le=90), BeforeValidator(_clamp_days)] = None
     moods: Annotated[StrList, BeforeValidator(_cap(3))] = []
     ask: Annotated[list[AskOut], BeforeValidator(_list), BeforeValidator(_cap(3))] = []
     status: Text(120) = ""
@@ -214,6 +219,10 @@ class RouterOut(Contract):
                          BeforeValidator(_blank_none)] = None
     country: Annotated[Text(60) | None, BeforeValidator(_blank_none)] = None
     travel_queries: Annotated[StrList, BeforeValidator(_cap(1))] = []
+    # whether the earlier turns belong to this request: decided here, so later layers never guess
+    context: Annotated[Literal["same_trip", "new_trip", "none"] | None, BeforeValidator(_lower),
+                       BeforeValidator(_blank_none)] = None
+    route: Annotated[StrList, BeforeValidator(_list), BeforeValidator(_cap(4))] = []   # the other cities, in order
 
 
 class PickRow(Contract):
@@ -266,11 +275,37 @@ def _drop_bad(value: Any) -> Any:
     return keep[:3]
 
 
+class ExtraOut(Contract):
+    """Something worth buying or trying in the place, found on a web page by findLocalSpecials: a famous dish, a
+    thing the place is known to sell (gadgets, books, antiques, an auction, a local craft) or an experience."""
+    title: Annotated[str, Field(min_length=1, max_length=90)]
+    kind: Annotated[Literal["food", "shopping", "experience", "other"], BeforeValidator(_lower)] = "other"
+    city: Text(60) = ""
+    why: Text(220) = ""
+    where: Text(120) = ""
+    price_note: Text(80) = ""
+    url: Text(300) = ""
+
+
+def _extras(value: Any) -> Any:
+    # ideas are a nice-to-have: keep the rows that parse, never fail the plan over them
+    if not isinstance(value, list):
+        return []
+    good = []
+    for row in value[:8]:
+        try:
+            good.append(ExtraOut.model_validate(row))
+        except Exception:
+            continue
+    return good[:6]
+
+
 class ComposeOut(Contract):
     """Model call 2: one to three plans (or one per day of a longer stay, up to 7), each a list of place ids
-    with minutes and a reason."""
+    with minutes and a reason, and for a trip the things worth buying or trying there."""
     options: Annotated[list[OptionOut], BeforeValidator(_cap(7)), Field(min_length=1)]
     dropped: Annotated[list[DroppedOut], BeforeValidator(_drop_bad)] = []
+    extras: Annotated[list[ExtraOut], BeforeValidator(_extras)] = []
 
     @model_validator(mode="before")
     @classmethod
@@ -639,6 +674,31 @@ Currency = Annotated[str, BeforeValidator(_currency), Field(min_length=3, max_le
 class ResearchFact(Contract):
     text: Text(220, min_length=3)
     url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
+
+
+class WebPlace(Contract):
+    """One place an itinerary page recommends, as the page names it."""
+    name: Text(80, min_length=2)
+    city: Text(60) = ""
+    kind: Annotated[str, BeforeValidator(_lower), Field(max_length=20)] = "other"
+    area: Text(60) = ""
+    note: Text(200) = ""
+    url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
+
+
+def _web_places(n: int):
+    def f(value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        return [x for x in value if isinstance(x, dict) and str(x.get("name") or "").strip()
+                and str(x.get("url") or "").startswith("http")][:n]
+    return f
+
+
+class WebPlacesOut(Contract):
+    """What the itinerary pages recommend, for the planner to plan from."""
+    summary: Text(3000) = ""
+    places: Annotated[list[WebPlace], BeforeValidator(_web_places(40))] = []
 
 
 class ResearchFare(Contract):

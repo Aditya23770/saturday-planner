@@ -141,6 +141,11 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
 /* a trip: the drive sits above the day, so the cost of getting there is never hidden */
 .drive { margin: 14px 0 0; padding: 12px 14px; border-radius: 14px; background: var(--paper); display: grid; gap: 4px; }
 .drive p { margin: 0; }
+.weeks { margin: 14px 0 0; display: grid; gap: 10px; }
+.week { padding: 12px 14px; border-radius: 14px; background: var(--paper); display: grid; gap: 4px; }
+.week p, .week h3 { margin: 0; }
+.week h3 { font-size: 1rem; }
+.week-when { color: var(--muted); font-size: .85rem; }
 .drive-costs { color: var(--muted); font-size: .92rem; }
 .day-two { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--line); }
 .day-two h3 { font-size: 1.15rem; }
@@ -261,3 +266,30 @@ h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; margin: 0; lett
 .whatif { margin: 16px 0 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .whatif-title { margin: 0; width: 100%; font-size: .92rem; color: var(--muted); }
 .whatif-pill { text-align: left; white-space: normal; }
+
+/* Where your money goes: the lines read like a receipt, the chart shows each share of the whole budget */
+.money { margin: 18px 0 0; padding: 14px; border-radius: 14px; background: var(--paper); display: grid; gap: 12px; }
+.money h3 { margin: 0; font-size: 1.05rem; }
+.money-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.money-line { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; }
+.money-label { font-weight: 600; }
+.money-amount { font-variant-numeric: tabular-nums; text-align: right; }
+.money-note { grid-column: 1 / -1; color: var(--muted); font-size: .88rem; }
+.money-line.left .money-label, .money-line.left .money-amount { color: var(--ok); }
+.money-line.over .money-label, .money-line.over .money-amount { color: var(--bad, #B3261E); }
+.money-chart { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.money-bar { display: grid; grid-template-columns: minmax(90px, 34%) 1fr 3.2em; align-items: center; gap: 8px; font-size: .85rem; }
+.money-bar-label { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.money-track { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+.money-fill { display: block; height: 100%; border-radius: 5px; background: var(--accent); }
+.money-bar.left .money-fill { background: var(--ok); }
+.money-bar.over .money-fill { background: var(--bad, #B3261E); }
+.money-pct { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.ideas { margin-top: 1rem; }
+.idea-list { list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .6rem; }
+.idea { display: grid; grid-template-columns: 3.2rem 1fr; gap: .6rem; align-items: start; }
+.idea-kind { font-size: .8rem; font-weight: 600; color: var(--accent); padding-top: .1rem; }
+.idea-body { display: grid; gap: .15rem; }
+.idea-title { font-weight: 600; }
+.idea-where, .idea-price { font-size: .85rem; color: var(--muted); }
+.idea-why { font-size: .9rem; }

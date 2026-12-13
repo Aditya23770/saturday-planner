@@ -8,6 +8,14 @@
   let config = { examples: [], loader: ["Planning"], occasions: [], quick_edits: [] };
   let controller = null, busy = false;
   let history = [];          // [{role, text}], newest last
+  // one id per conversation: the server keeps this conversation's memory under it, and nobody else's
+  const SESSION_KEY = "saunter.session";
+  const makeSession = () => {
+    const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9_-]/g, "");
+    try { sessionStorage.setItem(SESSION_KEY, id); } catch {}
+    return id;
+  };
+  let sessionId = (() => { try { return sessionStorage.getItem(SESSION_KEY) || makeSession(); } catch { return makeSession(); } })();
   let previous = null;       // what the server needs to change the plan on screen
   let coords = null;         // {lat, lon} only after the user allows it
   let occasion = "";
@@ -16,6 +24,46 @@
   let moods = [];            // ids of the mood chips tapped, at most 3         // the message that started this plan, for saving and planning it again
 
   // ---------- small helpers ----------
+  // "Where your money goes": each category the plan spends on, with a note, then a bar for each against the
+  // whole budget, so the split shows at a glance. Built from the plan's own categories, so it changes per trip.
+  function moneyBreakdown(p, cur, budget) {
+    const rows = (p.budget_breakdown || []).filter((r) => r.amount > 0);
+    if (rows.length < 2) return null;
+    const whole = Math.max(budget || 0, rows.reduce((a, r) => a + (r.kind === "left" ? 0 : r.amount), 0)) || 1;
+    const pct = (v) => Math.max(1, Math.round((v / whole) * 100));
+    return el("section", { class: "money", "aria-label": "Where your money goes" },
+      el("h3", { text: "Where your money goes" }),
+      el("ul", { class: "money-lines" }, rows.map((r) => el("li", { class: `money-line ${r.kind || "spend"}` },
+        el("span", { class: "money-label", text: r.label }),
+        el("span", { class: "money-amount", text: money(r.amount, cur) }),
+        r.note && el("span", { class: "money-note", text: r.note })))),
+      el("div", { class: "money-chart", role: "img",
+        "aria-label": rows.map((r) => `${r.label} ${pct(r.amount)}%`).join(", ") },
+        rows.map((r) => el("div", { class: `money-bar ${r.kind || "spend"}` },
+          el("span", { class: "money-bar-label", text: r.label }),
+          el("span", { class: "money-track" }, el("span", { class: "money-fill", style: `width:${Math.min(100, pct(r.amount))}%` })),
+          el("span", { class: "money-pct", text: `${pct(r.amount)}%` })))),
+      el("p", { class: "hint", text: `Shares of your ${money(whole, cur)} budget, for everyone going.` }));
+  }
+
+  // what the trip's leftover money could go on: famous food, things the place is known to sell, experiences
+  const IDEA_KIND = { food: "Eat", shopping: "Buy", experience: "Do", other: "Try" };
+  function spendIdeas(p) {
+    const ideas = (p.spend_ideas || []).filter((i) => i && i.title);
+    if (!ideas.length) return null;
+    return el("section", { class: "ideas", "aria-label": "Worth eating, buying and trying there" },
+      el("h3", { text: "Worth eating, buying and trying there" }),
+      el("ul", { class: "idea-list" }, ideas.map((i) => el("li", { class: `idea ${i.kind || "other"}` },
+        el("span", { class: "idea-kind", text: IDEA_KIND[i.kind] || "Try" }),
+        el("span", { class: "idea-body" },
+          safeUrl(i.url) ? el("a", { href: safeUrl(i.url), target: "_blank", rel: "noopener", class: "idea-title", text: i.title })
+            : el("strong", { class: "idea-title", text: i.title }),
+          [i.city, i.where].filter(Boolean).length ? el("span", { class: "idea-where", text: [i.where, i.city].filter(Boolean).join(", ") }) : null,
+          i.why ? el("span", { class: "idea-why", text: i.why }) : null,
+          i.price_note ? el("span", { class: "idea-price", text: `The page says ${i.price_note}` }) : null)))),
+      el("p", { class: "hint", text: "Picked from travel pages for this trip; check prices and hours there." }));
+  }
+
   const el = (tag, attrs = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -95,7 +143,7 @@
 
   $("newChat").addEventListener("click", () => {
     if (controller) controller.abort();
-    history = []; previous = null; firstAsk = ""; renderSaved(); thread.replaceChildren($("hello") || hello); app.dataset.state = "empty"; $("newChat").hidden = true;
+    history = []; previous = null; firstAsk = ""; sessionId = makeSession(); renderSaved(); thread.replaceChildren($("hello") || hello); app.dataset.state = "empty"; $("newChat").hidden = true;
     text.placeholder = "Bangalore, Saturday, 4 hours, ₹2000. Tired but want something fun."; text.focus();
   });
   const hello = $("hello");
@@ -120,17 +168,17 @@
     const spin = setInterval(() => { if (!heard) { i = (i + 1) % config.loader.length; line.textContent = config.loader[i]; } }, 2200);
     // each line stays up long enough to read, so quick steps don't flicker past
     const show = (text) => {
-      heard = true;
+      heard = true; queued = text;
       const wait = Math.max(0, 900 - (Date.now() - last));
       clearTimeout(timer);
       if (!wait) { line.textContent = text; last = Date.now(); return; }
-      queued = text; timer = setTimeout(() => { line.textContent = queued; last = Date.now(); }, wait);
+      timer = setTimeout(() => { line.textContent = queued; last = Date.now(); }, wait);
     };
-    return { turn, status, trace: anchor, say: show, stop: () => { clearInterval(spin); clearTimeout(timer); status.hidden = true; status.remove(); turn.removeAttribute("aria-busy"); } };
+    return { turn, status, trace: anchor, say: show, last: () => queued || line.textContent, stop: () => { clearInterval(spin); clearTimeout(timer); status.hidden = true; status.remove(); turn.removeAttribute("aria-busy"); } };
   }
 
-  // a running step's label is already written for people ("Checking the weather for Saturday")
-  function step(t, e) { if (e.status === "running" && e.label) t.say(e.label.replace(/ on OpenStreetMap$/, "")); }
+  // a running step shows a warm, everyday line for that kind of work, never the step's own name
+  function step(t, e) { if (e.status === "running") t.say(Logic.friendlyLine(e, t.last())); }
 
   function renderReply(t, e) {
     t.turn.insertBefore(el("p", { class: "say", text: e.text }), t.trace);
@@ -236,13 +284,23 @@
       el("p", { class: "plan-summary", text: p.summary || "", hidden: !p.summary }),
       el("div", { class: "meters" },
         meter((p.people || 1) > 1 ? `Spend for ${p.people}` : "Spend", `${money(spend, cur)} of ${money(e.budget, cur)}`, spend / Math.max(1, e.budget)),
-        (p.extra_days || []).length && !p.trip ? meter("Days", `${p.extra_days.length + 1} planned`, 0)
+        (p.weeks || []).length ? meter("Weeks", `${p.weeks.length} planned`, 0)
+        : (p.extra_days || []).length && !p.trip ? meter("Days", `${p.extra_days.length + 1} planned`, 0)
         : p.trip ? meter("Out for", p.trip.back_by ? `${p.trip.leave_at} to ${p.trip.back_by}` : `${p.trip.nights + 1} days`, 0)
           : meter("Time", `${dur(p.total_minutes)} of ${dur(lim)}`, p.total_minutes / Math.max(1, lim)))));
     if ((p.overview || []).length) {
       card.append(el("div", { class: "drive overview" },
         el("p", {}, el("strong", { text: p.overview[0] })),
         ...p.overview.slice(1).map((line) => el("p", { class: "hint", text: line }))));
+    }
+    if ((p.weeks || []).length) {
+      card.append(el("div", { class: "weeks" },
+        ...p.weeks.map((w) => el("section", { class: "week" },
+          el("p", { class: "week-when", text: `Week ${w.week}, ${w.dates}${w.base ? `, staying in ${w.base}` : ""}` }),
+          el("h3", { text: w.title }),
+          (w.highlights || []).length ? el("p", { text: w.highlights.join(", ") }) : null,
+          w.note && el("p", { class: "hint", text: w.note }),
+          w.week > 1 && w.cost ? el("p", { class: "hint", text: `Things to do about ${money(w.cost, cur)}` }) : null))));
     }
     if (p.trip) {
       const tr = p.trip;
@@ -269,7 +327,7 @@
       const st = p.stay;
       card.append(el("div", { class: "drive stay" },
         el("p", {}, el("strong", { text: `Stay: ${st.name}` }), st.area ? `, ${st.area}` : "",
-          st.km_to_stops != null ? `, ${st.km_to_stops} km from the stops.` : "."),
+          st.km_to_stops >= 1 ? `, ${st.km_to_stops} km from the stops.` : st.km_to_stops > 0 ? ", close to the stops." : "."),
         el("p", { class: "drive-costs", text: `About ${money(st.per_night, cur)} a night, ${money(st.total, cur)} for ${st.nights} night${st.nights > 1 ? "s" : ""}.` }),
         st.note && el("p", { class: "hint", text: st.note })));
     }
@@ -282,6 +340,10 @@
       d.day_label && el("p", { class: "when", text: d.day_label + (d.weather_note ? `. ${d.weather_note}` : "") }),
       el("h3", { text: d.title }), d.summary && el("p", { class: "plan-summary", text: d.summary }), stopList(d, cur, true, e))));
     if (p.backup) card.append(el("p", { class: "planb" }, el("strong", { text: "If it rains or a place is full: " }), p.backup));
+    const moneyCard = moneyBreakdown(p, cur, e.budget);
+    if (moneyCard) card.append(moneyCard);
+    const ideasCard = spendIdeas(p);
+    if (ideasCard) card.append(ideasCard);
 
     // the reasoning is there for anyone who wants it, folded away for everyone else
     const notes = el("div", { class: "notes" });
@@ -317,7 +379,8 @@
       readOnly || p.trip ? [] : (config.quick_edits || []).map((q) => el("button", { type: "button", class: "pill", text: q, onclick: () => send({ text: q }, q) }))));
     if (!readOnly) {
       // the plan on screen is the one a follow-up changes
-      previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title) };
+      previous = { prefs: e.prefs || {}, stop_ids: p.stops.map((s) => s.candidate_id), stop_names: p.stops.map((s) => s.title),
+        days: [p, ...(p.extra_days || [])].slice(0, 15).map((d) => (d.stops || []).slice(0, 8).map((s) => String(s.title || "").slice(0, 90))) };
       text.placeholder = "Change something, or plan another day";
     }
     return card;
@@ -498,16 +561,16 @@
   }
 
   function renderLeads(t, list) {
-    t.leads = el("section", { class: "leads" }, el("h4", { text: "Also on that day" }),
-      el("ul", {}, list.map((l) => el("li", {}, safeUrl(l.url) ? el("a", { href: l.url, target: "_blank", rel: "noopener", text: l.name }) : l.name))),
-      el("p", { class: "hint", text: "Found on the web just now. Check dates and prices at the link." }));
+    t.leads = el("section", { class: "leads" }, el("h4", { text: "More to explore" }),
+      el("p", { class: "hint", text: "A few extra ideas around your dates. Open each one on its own site for prices, timings and the latest details." }),
+      el("ul", {}, list.map((l) => { const n = Logic.leadName(l.name, l.url); return el("li", {}, safeUrl(l.url) ? el("a", { href: l.url, target: "_blank", rel: "noopener", text: n }) : n); })));
   }
 
   // ---------- request ----------
   async function send(fields, shown) {
     if (busy && controller) controller.abort();
     controller = new AbortController(); busy = true; note("");
-    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-6), avoid: loadAvoid() };
+    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-6), avoid: loadAvoid(), session_id: sessionId };
     history.push({ role: "user", text: (fields.text || shown || "").slice(0, 400) });
     const t = newTurn(shown || fields.text);
     t.ask = body.text;

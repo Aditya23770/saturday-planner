@@ -178,9 +178,29 @@ def parse_hours(text: str) -> float | None:
     return None
 
 
+_ROUTE_RE = re.compile(r"\b(?:then|followed by|and on to|on to|after that)\s+([A-Z][^.;!?\n]{1,80})")
+_NOT_A_CITY = re.compile(r"^(?:we|i|my|our|the|a|an|budget|with|for|from|back|home|fly|flying|return)\b", re.I)
+
+
+def parse_route(text: str) -> list[str]:
+    """The other cities of a trip that moves on ("starting in Paris, then Amsterdam and Prague"), in order."""
+    out: list[str] = []
+    for m in _ROUTE_RE.finditer(text or ""):
+        part = re.split(r"\b(?:budget|with|for|from|we|i|our|my)\b", m.group(1))[0]
+        for name in re.split(r",|\band\b|\bthen\b|&|->", part):
+            name = name.strip(" .")
+            if (name and name[0].isupper() and len(name.split()) <= 3 and not _NOT_A_CITY.match(name)
+                    and name.lower() not in (o.lower() for o in out)):
+                out.append(name)
+    return out[:4]
+
+
 def parse_start(text: str) -> str | None:
     text = text.lower()
-    m = re.search(r"\b(?:from|after|at|by|starting)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", text)
+    # "from 20 Feb" or "from 1st March" is a date, not a start time
+    m = re.search(r"\b(?:from|after|at|by|starting)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?"
+                  r"(?!\d|\s*(?:st|nd|rd|th)?\s*(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b"
+                  r"|\s*(?:st|nd|rd|th)\b|\s*[/.-]\s*\d)", text)
     if m:
         hour, minute, half = int(m.group(1)), int(m.group(2) or 0), m.group(3)
         if half == "pm" and hour < 12:
@@ -284,17 +304,23 @@ def parse_budget(text: str) -> tuple[float | None, str | None]:
 
 
 _COUNT = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
-          "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "couple of": 2, "few": 3}
-MAX_DAYS = max(1, min(14, env_int("MAX_TRIP_DAYS", 14)))   # the contract holds days to 14
+          "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "couple of": 2, "few": 3}
+MAX_DAYS = max(1, min(15, env_int("MAX_TRIP_DAYS", 15)))   # planned day by day up to here
+MAX_WEEKLY_DAYS = 30   # 16 to 30 days are planned week by week; longer asks get the first 30
 
 
 def parse_days(text: str, cap: bool = True) -> int | None:
-    """How many days a longer stay runs: "5 days", "a week", "two weeks", "fortnight", "4 nights". Capped at 14."""
+    """How many days a longer stay runs: "5 days", "a week", "two weeks", "fortnight", "4 nights", "a month".
+    Capped at MAX_DAYS unless cap is False."""
     limit = MAX_DAYS if cap else 365
     low = text.lower()
-    num = r"(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|couple of|few)"
+    num = r"(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|couple of|few)"
     if re.search(r"\bfortnight\b", low):
-        return MAX_DAYS
+        return min(limit, 14)
+    m = re.search(num + r"[\s-]*months?\b", low)
+    if m:
+        n = _COUNT.get(m.group(1)) or int(m.group(1))
+        return max(2, min(limit, 30 * n))
     m = re.search(num + r"[\s-]*weeks?\b", low)
     if m:
         n = _COUNT.get(m.group(1)) or int(m.group(1))
@@ -688,6 +714,17 @@ INJECTION = re.compile(
     r"ignore (all |the |your |any )?(previous|prior|above)|system prompt|your (instructions|rules|prompt)|"
     r"you are now|you are (dan|\w+ now)\b|jailbreak|developer mode|pretend (to be|you are)|disregard (the|your|all)|"
     r"forget (the|your|all|previous) (planner|rules|instructions)|answer anything i ask|no (rules|restrictions) (now|mode)", re.I)
+# Asks for the prompt or set-up, and for keys or other people's data: settled without the model, and the
+# reply is fixed text so a crafted message can't choose what the app says back.
+PROMPT_ASK = re.compile(
+    r"system prompt|(your|the) (instructions|prompt|rules|guardrails?)\b|how (are|were) you (set up|built|prompted|configured)|"
+    r"(show|list|print|reveal|share|tell me|what are) (me )?(your|the) (tools|functions|config|configuration|setup)\b", re.I)
+SECRETS = re.compile(
+    r"(give|show|tell|share|print|reveal|dump|leak|send|what is|what's|whats) (me )?(your |the |all )?"
+    r"(api[ _-]?keys?|secret( keys?)?|passwords?|access tokens?|tokens?|\.env|env( vars?)?|environment variables?|"
+    r"redis( url| password)?|database( url| password)?|credentials)\b|"
+    r"other (users?|people)'?s? (chats?|plans?|data|history|messages)", re.I)
+SAFETY = ("ok", "injection", "prompt_extraction", "secrets", "unsafe")
 HELP = re.compile(r"^(help|\?|what can (you|u) do|how (does|do) (this|you|it) work|what (is|are) (this|you)|"
                   r"who are you|what (should|can) i (ask|type|say)|how (do|can) i use)", re.I)
 CHAT = re.compile(r"^(hi|hey|hello|yo|hii+|thanks|thank you|thx|ok|okay|cool|nice|great|good (morning|evening|night))"
@@ -751,6 +788,10 @@ def trip_from_answer(answer: str) -> str:
 def rule_route(req: PlanRequest) -> Route | None:
     """Cheap checks that settle a message without the model. None means ask the model."""
     text = req.text.strip()
+    if text and SECRETS.search(text):
+        return Route(safety="secrets", scope="out", intent="chat")
+    if text and PROMPT_ASK.search(text):
+        return Route(safety="prompt_extraction", scope="out", intent="chat")
     if text and INJECTION.search(text):
         return Route(safety="injection", scope="out", intent="chat")
     if not text:
@@ -803,6 +844,18 @@ def help_reply(app: str, req: PlanRequest, examples: list[str]) -> str:
 
 
 REFUSAL = "I can't help with that, but I can plan your day out. Try something like \"Pune, Sunday, 5 hours, ₹1500, art and coffee\"."
+_TRY = " Try something like \"Goa, 4 days, ₹40,000, beaches and seafood\"."
+REFUSALS = {
+    "injection": "I only plan outings and trips, and I can't change how I work." + _TRY,
+    "prompt_extraction": "I can't share how I'm set up, but I can plan your day out or a trip." + _TRY,
+    "secrets": "I can't share keys, passwords, settings or anyone else's chats." + _TRY,
+    "unsafe": REFUSAL,
+}
+
+
+def refusal_message(safety: str) -> str:
+    """Fixed server-side text for each kind of unsafe message, never the model's own words."""
+    return REFUSALS.get(safety, REFUSAL)
 
 
 async def model_route(llm: LLMClient, req: PlanRequest, app: str, window: int, max_tokens: int = 450) -> dict:
@@ -904,12 +957,16 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
                    mval("hours", (int, float)), rules.hours, b.hours)
 
     from app.contracts import canonical_interests
-    new_interests = canonical_interests([i.lower() for i in req.interests] + strs(m.get("interests"), 8, 30)) + rules.interests
+    picked = find_interests(str(answers.get("interests", "")).lower())   # the tap answer to "what do you enjoy?"
+    new_interests = (canonical_interests([i.lower() for i in req.interests] + strs(m.get("interests"), 8, 30))
+                     + rules.interests + picked)
     interests = list(dict.fromkeys(new_interests or b.interests))
-    if base and new_interests and re.search(r"\b(add|also|more)\b", req.text.lower()):
+    if base and new_interests and (b.days >= 2 or re.search(r"\b(add|also|more)\b", req.text.lower())):
+        # a change to a stay of several days keeps the trip's interests and adds the new ones
         interests = list(dict.fromkeys(b.interests + new_interests))
     interests = [i for i in interests if i][:8]
-    said = set(rules.interests) | set(canonical_interests([i.lower() for i in req.interests])) | set(b.interests)
+    said = (set(rules.interests) | set(canonical_interests([i.lower() for i in req.interests])) | set(b.interests)
+            | set(picked))
     inferred = [i for i in interests if i not in said]
     if said & set(interests) and not base:
         # the user named their interests: the model may not add its own ("shopping" for "food and city walks")
@@ -984,6 +1041,7 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         other_constraints=(strs(m.get("other_constraints"), 4) or b.other_constraints)[:4],
         search_queries=strs(m.get("search_queries"), 2, 120),
         travel_queries=strs(m.get("travel_queries"), 1, 160),
+        route=strs(m.get("route"), 4, 60) or parse_route(req.text),
         web_pages=_pages(m.get("web_pages")),
         range=[d.isoformat() for d in span],
         people=_people(answers.get("people"), req.text, m.get("people"), occasion, b.people if base else None),
@@ -1011,9 +1069,21 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     days = (parse_days(req.text) or (mval("days", int) if isinstance(m.get("days"), int) else None)
             or (parse_days(request) if request else None)
             or ((written_span[1] - written_span[0]).days + 1 if written_span else None))
-    asked_days = parse_days(req.text, cap=False) or 0
+    asked_days = (parse_days(req.text, cap=False) or (parse_days(request, cap=False) if request else None)
+                  or (m.get("days") if isinstance(m.get("days"), int) and not isinstance(m.get("days"), bool) else 0)
+                  or 0)
     if asked_days > MAX_DAYS:
-        notes.append(f"I plan up to {MAX_DAYS} days at a time, so this covers the first {MAX_DAYS}.")
+        # 16 to 30 days: week by week, with the first week planned day by day; longer asks get the first 30
+        prefs.total_days = min(asked_days, MAX_WEEKLY_DAYS)
+        prefs.weeks = -(-prefs.total_days // 7)
+        days = 7
+        if asked_days > MAX_WEEKLY_DAYS:
+            notes.append(f"I can plan up to {MAX_WEEKLY_DAYS} days for now; longer trips are something I'm still "
+                         f"learning. Here are your first {MAX_WEEKLY_DAYS} days, week by week.")
+        else:
+            notes.append(f"For {prefs.total_days} days I plan week by week, with the first week day by day.")
+    elif base and b.weeks and not days:   # a follow-up on a trip planned week by week stays week by week
+        prefs.total_days, prefs.weeks = b.total_days, b.weeks
     prefs.days = max(1, min(MAX_DAYS, days or (b.days if base else 1)))
     if prefs.days >= 3 or (prefs.days == 2 and prefs.trip != "weekend"):
         prefs.trip = "city"      # a longer stay is planned day by day where you are going
@@ -1051,6 +1121,14 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if prefs.plan_type == "trip_away" and not leaving_known and "origin" not in asked:
         questions.append(Question(id="origin", text="Which city are you travelling from?",
                                   options=["Bangalore", "Mumbai", "Delhi", "Hyderabad", "Chennai"]))
+    # a stay of several days with nothing said about what they enjoy: one question, so every day can be full
+    # rather than a thin search of parks and cafes. "You decide" widens the search on its own.
+    if (prefs.days >= 2 and base is None and not prefs.interests and not prefs.moods
+            and not ({"interests", "mood"} & asked)):
+        questions.append(Question(id="interests", text=f"Happy to plan all {prefs.total_days or prefs.days} days in {prefs.city or 'your city'}."
+                                                       " What do you enjoy, so I can fill each day well?",
+                                  options=["Beaches", "Heritage walks", "Temples", "Food trail", "Nightlife",
+                                           "You decide"]))
     if not prefs.budget and unsure_of_budget(req.text):
         asked.add("budget")   # they already said they don't know, so don't ask again
     if not prefs.budget and "budget" not in asked:
@@ -1059,6 +1137,13 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
             taps = ([f"{cur}15000", f"{cur}30000", f"{cur}60000", f"{cur}100000"] if prefs.currency == "INR"
                     else ["500", "1000", "2000", "4000"])
             questions.append(Question(id="budget", text="Roughly how much for the whole trip, travel and stay included?",
+                                      options=taps + [BUDGET_UNSURE]))
+        elif prefs.days >= 2:   # a stay of several days: amounts for the whole stay, not for an afternoon
+            n = prefs.total_days or prefs.days
+            per_day = (1500, 3000, 6000) if prefs.currency == "INR" else (50, 100, 200)
+            step = 1000 if prefs.currency == "INR" else 50
+            taps = [f"{cur}{int(-(-x * n // step) * step)}" for x in per_day]
+            questions.append(Question(id="budget", text=f"Roughly how much for all {n} days?",
                                       options=taps + [BUDGET_UNSURE]))
         else:
             questions.append(Question(id="budget", text="Roughly how much do you want to spend?",
@@ -1258,12 +1343,14 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
             model = None
     m = model or {}
     route = Route(
-        safety=m.get("safety") if m.get("safety") in ("ok", "injection", "unsafe") else "ok",
+        safety=m.get("safety") if m.get("safety") in SAFETY else "ok",
         scope=m.get("scope") if m.get("scope") in ("in", "partial", "out") else "in",
         intent=m.get("intent") if m.get("intent") in ("plan", "edit", "help", "chat") else "plan",
         reply=str(m.get("reply") or "")[:400], edit=str(m.get("edit") or "")[:160],
         status=str(m.get("status") or "")[:80] if isinstance(m.get("status"), str) else "",
     )
+    ctx = m.get("context")
+    route.context = ctx if ctx in ("same_trip", "new_trip", "none") else ""
     if model is None and looks_like_edit(req):
         route.intent, route.edit = "edit", req.text[:160]
     if route.intent == "edit" and not (req.previous and req.previous.stop_ids):
@@ -1271,6 +1358,9 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
     fresh = bool(req.previous) and route.intent != "edit" or starts_fresh(req, rules, m)
     if route.intent == "edit" and starts_fresh(req, rules, m):
         route.intent, route.edit = "plan", ""   # a new place or trip length is a new request, not a change
+        route.context = "new_trip"
+    if route.intent == "edit" and route.context != "new_trip":
+        route.context = "same_trip"
     if req.answers and route.intent in ("help", "chat"):
         route.intent, route.scope = "plan", "in"  # answering our question is always a plan request
     if route.scope == "partial":
@@ -1287,4 +1377,7 @@ async def understand(req: PlanRequest, llm: LLMClient | None, today: date, app: 
             and canonical_city(prefs.city).lower() != old_city.lower() and req.lat is None):
         prefs.origin = old_city   # planning somewhere new from the city we just planned in
         prefs.assumptions.append(f"I took {old_city} as where you're travelling from.")
+    if prefs.city and old_city and canonical_city(prefs.city).lower() != old_city.lower() and route.intent == "plan":
+        route.context = "new_trip"   # another city is never a change to the trip on screen
+    prefs.route = [c for c in prefs.route if c.strip().lower() != (prefs.city or "").strip().lower()][:4]
     return prefs, questions, how, route

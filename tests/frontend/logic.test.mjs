@@ -77,3 +77,27 @@ test("a tap-only message reads as what was tapped", () => {
   assert.equal(L.sentLine({ text: "hello", moods: ["x"] }), "hello");
   assert.equal(L.sentLine({}), "Plan my day");
 });
+
+test("the loader speaks in everyday words and never names the work behind it", () => {
+  const banned = /planner|draft|map|tool|openstreetmap|validat|json|model|rule/i;
+  for (const lines of Object.values(L.LINES)) for (const l of lines) assert.ok(!banned.test(l), l);
+  const steps = [{ id: "places", tool: "getActivityOptions" }, { id: "tool3", tool: "findNearby" },
+    { id: "check1", tool: "validatePlan" }, { id: "revise2" }, { id: "weeks", tool: "planWeeks" }, { id: "x" }];
+  for (const e of steps) assert.ok(!banned.test(L.friendlyLine(e)), JSON.stringify(e));
+  assert.ok(L.LINES.places.includes(L.friendlyLine({ id: "places", tool: "getActivityOptions" })));
+  assert.ok(L.LINES.wider.includes(L.friendlyLine({ tool: "findNearby" })));
+});
+
+test("the loader never shows the same line twice in a row", () => {
+  for (let i = 0; i < 20; i++) {
+    const a = L.friendlyLine({ tool: "getWeather" }, "", () => i / 20);
+    assert.notEqual(L.friendlyLine({ tool: "getWeather" }, a, () => i / 20), a);
+  }
+});
+
+test("a link to explore gets a short plain name", () => {
+  assert.equal(L.leadName("Food & Drink Events in London | Festivals & Tastings | LON events", "https://allevents.in/x"), "Food & Drink Events in London");
+  assert.equal(L.leadName("Best Food & Drink events in London January 2026 | AllEvents", "https://allevents.in/y"), "Best Food & Drink events in London January 2026");
+  assert.equal(L.leadName("Winter Wonderland - Hyde Park", "https://a.b"), "Winter Wonderland");
+  assert.equal(L.leadName("", "https://www.timeout.com/london"), "timeout.com");
+});

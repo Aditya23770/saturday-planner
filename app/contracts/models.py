@@ -26,6 +26,7 @@ class PlanRequest(BaseModel):
     previous: "PreviousPlan | None" = None       # the plan on screen, for follow-up edits
     avoid: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=30)  # "not for me" places
     moods: list[Annotated[str, Field(max_length=30)]] = Field(default_factory=list, max_length=4)  # mood chips tapped
+    session_id: str = Field("", max_length=64, pattern=r"^[A-Za-z0-9_-]*$")  # one conversation's id, for its own memory
 
     def has_input(self) -> bool:
         """Anything typed or tapped is enough to start: words, a mood, what it's for, a location or a detail."""
@@ -50,6 +51,8 @@ class PreviousPlan(BaseModel):
     prefs: dict = Field(default_factory=dict)
     stop_ids: list[str] = Field(default_factory=list, max_length=8)
     stop_names: list[str] = Field(default_factory=list, max_length=8)
+    # every day of a stay of several days, each day's stop names, so a follow-up can keep the days it doesn't change
+    days: list[list[str]] = Field(default_factory=list, max_length=15)
 
 
 Energy = Literal["low", "medium", "high"]
@@ -78,13 +81,16 @@ class Preferences(BaseModel):
     other_constraints: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)   # defaults we filled in, shown to the user
     travel_queries: list[str] = Field(default_factory=list)  # what getting there, the nights and the days cost
+    route: list[str] = Field(default_factory=list)  # a trip across cities: the cities after the first, in order
     search_queries: list[str] = Field(default_factory=list)  # what the parser wants searched on the web
     range: list[str] = Field(default_factory=list)  # ISO days to compare before planning; empty for one day
     web_pages: int | None = None  # 0..3 pages of fresh web context the model asked for; None means the default
     people: int = 1              # how many are going; the budget is the total for all of them
     kids: bool = False           # children are coming
     trip: str = ""               # "", "city", "day_trip" or "weekend"
-    days: int = 1                # 1 for a day out; up to 14 for a longer stay, planned day by day
+    days: int = 1                # 1 for a day out; up to 15 for a longer stay, planned day by day
+    total_days: int = 0          # 16 to 30 days: the whole stay, planned week by week (days is then the first week)
+    weeks: int = 0               # how many weeks that stay covers; 0 for a stay planned day by day
     moods: list[str] = Field(default_factory=list)   # ids from app/data/moods.json: "sunrise_views", "slow_reset"
     start_given: bool = False    # the person chose the start time, so it is never moved for a sunrise
     end_by: str = ""             # HH:MM they must be done by ("back by noon"), when they said one
@@ -217,6 +223,39 @@ class StayInfo(BaseModel):
     note: str = ""
 
 
+class WeekPlan(BaseModel):
+    """One week of a stay planned week by week (16 to 30 days)."""
+    week: int = 1
+    dates: str = ""           # "Sat 2 Jan to Fri 8 Jan"
+    days: int = 7             # the last week may be short
+    title: str = ""
+    base: str = ""            # where to stay that week
+    highlights: list[str] = Field(default_factory=list, max_length=6)
+    note: str = ""
+    cost: float = 0           # things to do that week, for everyone; not the stay, travel or daily meals
+    planned_by: Literal["model", "rules"] = "model"
+
+
+class SpendIdea(BaseModel):
+    """A way to use the money the days leave over: a famous dish, a thing the place is known to sell, an
+    experience. Found on a web page during planning; price_note is what the page said, never a computed figure."""
+    title: str
+    kind: Literal["food", "shopping", "experience", "other"] = "other"
+    city: str = ""
+    why: str = ""
+    where: str = ""
+    price_note: str = ""
+    url: str = ""
+
+
+class BudgetLine(BaseModel):
+    """One row of "Where your money goes": a category of spend, its amount for everyone, and a short note."""
+    label: str
+    amount: float = 0
+    note: str = ""
+    kind: Literal["spend", "left", "over"] = "spend"
+
+
 class Plan(BaseModel):
     label: str = ""           # what sets this option apart: "Easy and close", "Nandi Hills day trip"
     title: str = ""
@@ -239,6 +278,9 @@ class Plan(BaseModel):
     stay: StayInfo | None = None         # where to stay, for a trip away
     extra_days: list["Plan"] = Field(default_factory=list)   # day two of a weekend away
     overview: list[str] = Field(default_factory=list)  # a longer stay: the dates picked and why, then every place
+    weeks: list[WeekPlan] = Field(default_factory=list)   # 16 to 30 days: every week; the first is also day by day
+    budget_breakdown: list[BudgetLine] = Field(default_factory=list)   # where the money goes, built from the plan
+    spend_ideas: list[SpendIdea] = Field(default_factory=list)   # worth buying or trying there, from web pages
     essentials: float = 0     # a trip away: meals and local rides the stops don't cover, every day, for everyone
     abroad: bool = False      # the trip leaves their home country, so the basics include a local SIM
 
@@ -246,13 +288,14 @@ class Plan(BaseModel):
 class Route(BaseModel):
     """The router's verdict on a message (model call 1, with rules as a floor)."""
 
-    safety: Literal["ok", "injection", "unsafe"] = "ok"
+    safety: Literal["ok", "injection", "prompt_extraction", "secrets", "unsafe"] = "ok"
     scope: Literal["in", "partial", "out"] = "in"
     intent: Literal["plan", "edit", "help", "chat"] = "plan"
     reply: str = ""            # what to say for help, chat, out of scope or unsafe; a one-line note for partial
     edit: str = ""             # the change asked for, in plain words, when intent is edit
     left_out: str = ""         # for partial scope: the part we won't do
     status: str = ""           # one plain line for the loader, written by the model
+    context: str = ""          # "same_trip", "new_trip" or "none": whether the trip on screen carries over
 
 
 PlanRequest.model_rebuild()

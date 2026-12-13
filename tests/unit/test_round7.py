@@ -131,7 +131,9 @@ def test_day_counts_are_read_from_plain_words():
     assert parse_days("5 days in Goa") == 5
     assert parse_days("a week in Lisbon") == 7
     assert parse_days("two weeks in Japan") == 14
-    assert parse_days("a month in Bali") is None and parse_days("3 weeks") == 14
+    assert parse_days("a month in Bali") == 15 and parse_days("3 weeks") == 15   # capped at a day by day stay
+    assert parse_days("a month in Bali", cap=False) == 30 and parse_days("3 weeks", cap=False) == 21
+    assert parse_days("2 months in Europe", cap=False) == 60 and parse_days("a fortnight in Goa") == 14
     assert parse_days("4 nights in Ooty") == 5
     assert parse_days("Saturday, 4 hours") is None and parse_days("1 day") is None
     assert parse_budget("two weeks, 2 lakh")[0] == 200000

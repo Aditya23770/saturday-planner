@@ -22,8 +22,12 @@ def test_clean_drops_images_and_links_but_keeps_words():
 def test_trip_queries_need_a_trip_away():
     p = Preferences(city="Kuala Lumpur", plan_type="trip_away", days=7, date="2027-02-06", request="x")
     q = research.trip_queries(p, "Bangalore", "Kuala Lumpur")
-    assert len(q) == 2 and "Bangalore to Kuala Lumpur" in q[0] and "February 2027" in q[0]
+    assert len(q) == 3 and "Bangalore to Kuala Lumpur" in q[0] and "February 2027" in q[0]
     assert "per night" in q[1] and "Kuala Lumpur" in q[1]
+    assert research.is_itinerary(q[2]) and "7 day" in q[2]   # one itinerary query per city
+    p2 = Preferences(city="Paris", route=["Amsterdam", "Prague", "Vienna", "Berlin"], plan_type="trip_away", days=14)
+    q2 = research.trip_queries(p2, "Delhi", "Paris")
+    assert len(q2) == research.MAX_QUERIES and sum(map(research.is_itinerary, q2)) == research.MAX_QUERIES - 2
     assert research.trip_queries(Preferences(city="Bangalore", plan_type="outing"), "", "Bangalore") == []
     p.travel_queries = ["bangalore to kuala lumpur flights february"]
     q = research.trip_queries(p, "Bangalore", "Kuala Lumpur")
@@ -77,3 +81,18 @@ def test_travel_pages_are_never_event_stops():
     assert events.is_travel_page("Cheap Flights from Bangalore to Kuala Lumpur", "https://www.ixigo.com/x")
     assert events.is_travel_page("Kuala Lumpur Hotels", "https://example.test/")
     assert not events.is_travel_page("Jazz night at the Humming Tree", "https://district.in/x")
+
+
+def test_web_itinerary_places_become_candidates_for_their_city():
+    from app.contracts.tool_io import WebPlacesOut
+    out = WebPlacesOut.model_validate({"summary": "Paris in two days: Louvre, Marais, Montmartre.", "places": [
+        {"name": "Louvre Museum", "city": "Paris", "kind": "museum", "url": "https://example.com/paris"},
+        {"name": "Hamptons Trek", "city": "Paris", "kind": "trek", "url": "https://example.com/paris"},
+        {"name": "Rijksmuseum", "city": "Amsterdam", "kind": "museum", "url": "https://example.com/ams"}]})
+    rows = research.web_place_candidates(out, "Paris", "EUR", set())
+    assert [r.name for r in rows] == ["Louvre Museum", "Hamptons Trek"]
+    assert all(r.source == "web" and r.lat is None and r.url for r in rows)
+    assert rows[1].duration_min >= 300 and rows[0].category == "museum"
+    assert research.places_by_city(out, ["Amsterdam"]) == {"Amsterdam": ["Rijksmuseum"]}
+    text = research.itinerary_context(out)
+    assert "Louvre Museum" in text and "Montmartre" in text
