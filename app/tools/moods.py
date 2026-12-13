@@ -10,7 +10,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from app.schemas import Preferences
+from app.contracts import Preferences
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "moods.json"
 

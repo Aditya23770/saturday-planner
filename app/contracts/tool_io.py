@@ -10,8 +10,14 @@ import json
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
-
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 
 # ---------- shared normalisers ----------
 
@@ -430,14 +436,17 @@ def errors_text(exc: ValidationError, limit: int = 6) -> str:
     rows = []
     for err in exc.errors()[:limit]:
         where = ".".join(str(p) for p in err["loc"]) or "(top level)"
-        rows.append(f"{where}: {re.sub(r'\\s+', ' ', err['msg'])}")
+        msg = re.sub(r"\s+", " ", err["msg"])
+        rows.append(f"{where}: {msg}")
     return "; ".join(rows)
 
 
 # ---------- requests for instant changes (round 6) ----------
 # The browser sends back places the server itself produced, so these are strict: anything else is a 422.
 
-from app.schemas import Candidate  # noqa: E402  (schemas import nothing from here)
+from app.contracts.models import (
+    Candidate,  # noqa: E402  (schemas import nothing from here)
+)
 
 Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
 

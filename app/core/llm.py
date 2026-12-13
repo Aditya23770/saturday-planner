@@ -135,6 +135,7 @@ class LLMClient:
         JSON or breaks the contract goes back with the errors, at most `retries` more times. Returns the
         validated model. Timeouts and HTTP errors are not retried: the caller's rule fallback is faster."""
         from pydantic import ValidationError
+
         from app.contracts import errors_text, schema_text
         system = f"{system}\n\nYour answer must be one JSON object matching this JSON Schema exactly:\n{schema_text(contract)}"
         message, problem = user, ""

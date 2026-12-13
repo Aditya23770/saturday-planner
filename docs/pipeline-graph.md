@@ -1,7 +1,7 @@
 # Pipeline graph
 
 Every request goes through the same small set of agents, run in order by an orchestrator in code
-(`app/agent.py`). Each node below has its branches, and every branch has a test that runs offline: the map,
+(`app/orchestrator/agent.py`). Each node below has its branches, and every branch has a test that runs offline: the map,
 weather, web search and the model are played by fakes in `tests/conftest.py`, so the suite spends no credits.
 
 The tool names in the trace are the ones the Bitscale brief uses: parseUserPreferences, getActivityOptions,
@@ -64,5 +64,5 @@ flowchart TD
 | | down, no streaming, unusable, late, ghost stop | test_writer_down_keeps_the_planners_words, test_writer_without_streaming_still_writes, test_writer_text_with_no_tags_is_not_used, test_writer_is_skipped_when_time_is_short, test_writer_reason_for_a_stop_not_in_the_plan_is_dropped | |
 | Page | every element exists, every event handled, totals, moods | | wiring.test.mjs, logic.test.mjs |
 
-Run them all with `pytest -q` and `node --test tests/frontend/*.test.mjs`. `python benchmarks/regression.py`
+Run them all with `pytest -q` and `node --test tests/frontend/*.test.mjs`. `python scripts/regression.py`
 runs the 35 regression questions offline, with no flag, and spends nothing.

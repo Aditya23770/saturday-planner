@@ -1,9 +1,9 @@
 """Round 3: opening hours, group size and when to leave."""
 
-from app.schemas import Candidate, PlanRequest, Preferences
+from app.contracts import Candidate, PlanRequest, Preferences
 from app.tools import hours, planning
 from app.tools.preferences import parse_people
-from tests.test_agent import final_plan, run
+from tests.unit.test_agent import final_plan, run
 
 SAT = 5
 

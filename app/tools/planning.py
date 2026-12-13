@@ -10,12 +10,12 @@ import math
 import re
 from datetime import date
 
-from app.contracts import ComposeOut
-from app.llm import LLMClient
-from app.schemas import Candidate, Issue, Plan, Preferences, Stop
+from app import prompts
+from app.contracts import Candidate, ComposeOut, Issue, Plan, Preferences, Stop
+from app.core.llm import LLMClient
 from app.tools import hours as opening
-from app.tools.places import ADULTS_ONLY
 from app.tools.geo import haversine_km, leg, map_link
+from app.tools.places import ADULTS_ONLY
 from app.tools.preferences import fmt_money
 
 INTEREST_CATEGORIES = {
@@ -351,26 +351,7 @@ def backup_text(plan: Plan, prefs: Preferences, candidates: list[Candidate], wea
 
 # ---------- model writer ----------
 
-COMPOSE_TASK = """Plan {n} realistic outing(s) for the user, using ONLY places from the list you are given.
-Each place line is: id | name | kind | category | area | cost per person | usual minutes | indoor/outdoor | notes.
-Rules:
-- Pick 2 to 5 stops by id, in the order they should happen. Use only ids from the list.
-- Choose minutes for each stop (25 to 180). The app adds travel time and works out all costs and times.
-- Respect the budget, time, diet, energy, crowd and access needs. Tired means fewer, calmer stops.
-- Fit the occasion: a date wants a calm, nice spot; family wants easy and seated; a visitor wants local character.
-- Keep outdoor stops out of rainy hours. Group stops that are close to each other.
-- With children coming, choose places that suit them and never a bar. For step-free needs, prefer places marked step-free.
-- When a place's notes give its hours that day, only visit it while it is open, and skip it if closed that day.
-- An "event" is a lead found on the web for that day: use at most one, only if it clearly fits.
-- If "change" is given, keep the plan on screen and change only what it asks, then explain the change in "summary" in one or two short sentences.
-- Write to the user as "you". For each stop, "why" is one or two plain sentences on why it fits you. No prices or times.
-- "tradeoffs": 2 or 3 short sentences on what you chose over what, and why.
-- "backup": one sentence with a plan B if it rains or a place is full, naming a place from the list.
-- Every option must respect every limit on its own. Option 1 is the best fit. Make any others clearly different
-  (another area, a cheaper shape, indoors versus outdoors, a slower pace) and do not reuse option 1's main stop.
-- "label" names the option's shape in 2 to 4 plain words ("Slow and green", "Museum and a long lunch").
-Return only JSON: {{"options": [{{"label": str, "title": str, "summary": str,
-"stops": [{{"id": str, "minutes": int, "why": str}}], "tradeoffs": [str], "backup": str}}]}}"""
+COMPOSE_TASK = prompts.load("compose")
 
 REVISE_PREFIX = "Fix option 1 and return the full JSON again, every option included.\n"
 

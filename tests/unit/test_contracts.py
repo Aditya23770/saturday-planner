@@ -6,11 +6,10 @@ import pytest
 from pydantic import ValidationError
 
 from app import contracts
-from app.contracts import ComposeOut, PickOut, RouterOut, check_event
-from app.schemas import PlanRequest
+from app.contracts import ComposeOut, PickOut, PlanRequest, RouterOut, check_event
 from app.tools import getaways, weather
 from tests.conftest import FakeLLM
-from tests.test_agent import BRIEF, final_plan, run
+from tests.unit.test_agent import BRIEF, final_plan, run
 
 GOOD = {"options": [{"label": "Slow and green", "title": "t", "summary": "s", "stops": [
     {"id": "osm-n1", "minutes": 50, "why": "A shaded walk."},
@@ -117,9 +116,18 @@ def test_tool_results_keep_their_contracts():
 
 import httpx
 
-from app.contracts import (ChatResponse, CuratedRow, GeocodeRow, NominatimRow, OpenMeteoOut, OverpassElement,
-                           PageConfig, SearchHit, valid_rows)
-from app.schemas import PlanRequest as _Req
+from app.contracts import (
+    ChatResponse,
+    CuratedRow,
+    GeocodeRow,
+    NominatimRow,
+    OpenMeteoOut,
+    OverpassElement,
+    PageConfig,
+    SearchHit,
+    valid_rows,
+)
+from app.contracts import PlanRequest as _Req
 
 
 def test_chat_envelope():
@@ -168,7 +176,7 @@ def test_search_hits():
 
 def test_data_files_meet_their_contracts():
     import pathlib
-    root = pathlib.Path(__file__).parent.parent
+    root = pathlib.Path(__file__).parent.parent.parent
     curated = json.loads((root / "app/data/curated.json").read_text())
     for city, rows in curated.items():
         if city.startswith("_"):

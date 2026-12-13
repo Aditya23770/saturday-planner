@@ -1,9 +1,9 @@
 """Round 4: days out with children and step-free access."""
 
-from app.schemas import Candidate, PlanRequest, Preferences
+from app.contracts import Candidate, PlanRequest, Preferences
 from app.tools import planning
 from app.tools.places import _to_candidate
-from tests.test_agent import final_plan, run
+from tests.unit.test_agent import final_plan, run
 
 
 def place(cid, name, kind, cat, step_free=None, cost=100):

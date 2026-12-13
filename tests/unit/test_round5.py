@@ -1,11 +1,11 @@
 """Round 5: several plans per answer, quick questions, day trips and weekends away, and the loader line."""
 
-from app import agent
-from app.schemas import PlanRequest, Preferences
+from app.contracts import PlanRequest, Preferences
+from app.orchestrator import agent
 from app.tools import getaways
 from app.tools.preferences import parse_trip, strs, trip_from_answer
 from tests.conftest import FakeLLM
-from tests.test_agent import BRIEF, final_plan, run
+from tests.unit.test_agent import BRIEF, final_plan, run
 
 
 def test_list_fields_survive_odd_model_types(settings, world):

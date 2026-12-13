@@ -10,10 +10,10 @@ import json
 import httpx
 
 from app.agents import planner, writer
-from app.llm import LLMClient
-from app.schemas import PlanRequest
+from app.contracts import PlanRequest
+from app.core.llm import LLMClient
 from tests.conftest import FakeLLM
-from tests.test_agent import BRIEF, final_plan, run
+from tests.unit.test_agent import BRIEF, final_plan, run
 
 # the brief's own example, exactly as the Notion page gives it
 BRIEF_JSON = {"city": "Bangalore", "budget": 2000, "available_time": "4 hours",

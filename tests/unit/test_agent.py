@@ -2,9 +2,9 @@ import asyncio
 
 import httpx
 
-from app import agent
-from app.llm import LLMClient
-from app.schemas import PlanRequest
+from app.contracts import PlanRequest
+from app.core.llm import LLMClient
+from app.orchestrator import agent
 from tests.conftest import FakeLLM
 
 BRIEF = PlanRequest(city="Bangalore", budget=2000, available_time="4 hours",

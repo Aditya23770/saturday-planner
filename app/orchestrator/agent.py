@@ -13,21 +13,30 @@ import asyncio
 import json
 import re
 import time
-from datetime import date, datetime, timedelta, timezone
 from collections.abc import AsyncIterator
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
-from app.config import Settings
-from app.contracts import PickOut
-from app.llm import LLMClient, LLMError
-from app.schemas import Candidate, Plan, PlanRequest, Preferences
+from app import prompts
+from app.agents import planner as planner_agent
+from app.agents import writer as writer_agent
+from app.contracts import Candidate, PickOut, Plan, PlanRequest, Preferences
+from app.core.config import Settings
+from app.core.llm import LLMClient, LLMError
 from app.tools import events as events_tool
 from app.tools import geo, getaways, places, planning, sun, weather
 from app.tools import moods as mood_tool
-from app.agents import planner as planner_agent, writer as writer_agent
-from app.tools.preferences import PERSONA, REFUSAL, day_label, fmt_money, help_reply, parse_city, understand
 from app.tools.geo import KNOWN_CITIES, canonical_city
+from app.tools.preferences import (
+    PERSONA,
+    REFUSAL,
+    day_label,
+    fmt_money,
+    help_reply,
+    parse_city,
+    understand,
+)
 
 
 def step(sid: str, label: str, status: str, detail: str = "", ms: int | None = None, tool: str = "") -> dict:
@@ -485,10 +494,7 @@ def _more_options(plan: Plan, data: dict | None, prefs: Preferences, candidates:
     return extras[:2]
 
 
-PICK_TASK = """The user wants {what} from {city}. Pick up to 3 places from the list, best fit first, that suit
-what they asked for. Each line: id | name | km away | drive hours one way | kind | good for | typical travel cost | typical stay.
-Only use ids from the list. Return only JSON: {{"status": one short plain line under 60 characters saying what you
-will check next (no technical words), "picks": [{{"id": str, "why": one short sentence}}]}}"""
+PICK_TASK = prompts.load("pick")
 
 
 async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.AsyncClient, llm: LLMClient | None,

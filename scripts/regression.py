@@ -1,8 +1,8 @@
 """Regression evaluation: 28 questions, each scored on several checks.
 
-  python benchmarks/regression.py                        # offline: the app in-process, no model, no network
-  python benchmarks/regression.py --url https://...      # live: the deployed app, paced under the rate limit
-  python benchmarks/regression.py --json report.json     # also write the full report
+  python scripts/regression.py                        # offline: the app in-process, no model, no network
+  python scripts/regression.py --url https://...      # live: the deployed app, paced under the rate limit
+  python scripts/regression.py --json report.json     # also write the full report
 
 A question passes when every check on it passes. Cases marked needs_model only run live,
 because the rule layer alone can't judge them (open-ended out-of-scope asks, partial scope).
@@ -19,6 +19,7 @@ from collections import defaultdict
 
 logging.disable(logging.WARNING)
 HERE = pathlib.Path(__file__).parent
+CASES = HERE.parent / "tests" / "regression"
 sys.path.insert(0, str(HERE.parent))
 
 ADULTS_ONLY = {"pub", "live_music_bar"}
@@ -139,10 +140,11 @@ def main():
         os.environ["FIRECRAWL_API_KEY"] = ""
         os.environ["RATE_LIMIT_PER_MINUTE"] = os.environ["RATE_LIMIT_PER_DAY"] = "1000"
         from fastapi.testclient import TestClient
+
         from app.main import app
         client = TestClient(app)
 
-    cases = json.loads((HERE / "regression_cases.json").read_text())
+    cases = json.loads((CASES / "regression_cases.json").read_text())
     report, by_check, by_group = [], defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0])
     for i, case in enumerate(cases):
         if case.get("needs_model") and not args.url:

@@ -13,9 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from app.contracts import CuratedRow, NominatimRow, valid_rows
-
-from app.schemas import Candidate
+from app.contracts import Candidate, CuratedRow, NominatimRow, valid_rows
 from app.tools.costs import typical
 from app.tools.geo import USER_AGENT, haversine_km
 

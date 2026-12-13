@@ -1,9 +1,14 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from app.llm import extract_json
-from app.schemas import PlanRequest
-from datetime import date
-from app.tools.preferences import merge, parse_budget, parse_hours, parse_start, rule_preferences
+from app.contracts import PlanRequest
+from app.core.llm import extract_json
+from app.tools.preferences import (
+    merge,
+    parse_budget,
+    parse_hours,
+    parse_start,
+    rule_preferences,
+)
 from app.tools.weather import plan_date, summarise
 
 TODAY = date(2026, 12, 13)

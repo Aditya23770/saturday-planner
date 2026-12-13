@@ -23,7 +23,7 @@ test("the mood row and the form note exist for the mood chips", () => {
 });
 
 test("every event type the server streams has a handler on the page", () => {
-  const server = readFileSync(new URL("../../app/agent.py", import.meta.url), "utf8")
+  const server = readFileSync(new URL("../../app/orchestrator/agent.py", import.meta.url), "utf8")
     + readFileSync(new URL("../../app/agents/writer.py", import.meta.url), "utf8")
     + readFileSync(new URL("../../app/main.py", import.meta.url), "utf8");
   const types = [...new Set([...server.matchAll(/"type": "([a-z]+)"/g)].map((m) => m[1]))];

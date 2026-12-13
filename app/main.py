@@ -1,8 +1,8 @@
 """HTTP layer: one streaming endpoint for plans, a health check, and the page itself."""
 
 import json
-import os
 import logging
+import os
 import random
 import time
 from collections import defaultdict, deque
@@ -15,11 +15,18 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from app import agent, ratelimit
-from app.contracts import PageConfig, RecheckRequest, RescheduleRequest, check_event
-from app.config import load_settings
-from app.llm import LLMClient
-from app.schemas import PlanRequest, Preferences
+from app.contracts import (
+    PageConfig,
+    PlanRequest,
+    Preferences,
+    RecheckRequest,
+    RescheduleRequest,
+    check_event,
+)
+from app.core import ratelimit
+from app.core.config import load_settings
+from app.core.llm import LLMClient
+from app.orchestrator import agent
 from app.tools import planning, recheck
 
 logger = logging.getLogger(__name__)

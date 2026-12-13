@@ -26,7 +26,7 @@ jobs:
       - name: Run the regression set
         run: |
           set -o pipefail
-          python benchmarks/regression.py --url "${{ inputs.url }}" --json report.json | tee out.txt
+          python scripts/regression.py --url "${{ inputs.url }}" --json report.json | tee out.txt
       - name: Write the summary
         if: always()
         run: |

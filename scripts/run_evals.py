@@ -1,7 +1,7 @@
 """Evals for the planner. Two suites, each a pass rate per check.
 
-  python benchmarks/run_evals.py                      # offline: the app in-process, no model, no network needed
-  python benchmarks/run_evals.py --url https://...    # live: the deployed app with its real model and tools
+  python scripts/run_evals.py                      # offline: the app in-process, no model, no network needed
+  python scripts/run_evals.py --url https://...    # live: the deployed app with its real model and tools
 
 Guardrails: does each message take the right route (refused, help, chat, out_of_scope, plan)?
 Plans: is there a plan, within budget, within time, with at least two stops and no blocking issue?
@@ -10,13 +10,14 @@ Cases marked needs_model only count in live mode, since the rule layer alone can
 
 import argparse
 import json
-import pathlib
 import logging
+import pathlib
 import sys
 
 logging.disable(logging.WARNING)
 
 HERE = pathlib.Path(__file__).parent
+CASES = HERE.parent / "tests" / "regression"
 sys.path.insert(0, str(HERE.parent))
 
 
@@ -49,10 +50,11 @@ def main() -> int:
         os.environ["LLM_API_KEY"] = ""
         os.environ["RATE_LIMIT_PER_MINUTE"] = os.environ["RATE_LIMIT_PER_DAY"] = "1000"
         from fastapi.testclient import TestClient
+
         from app.main import app
         client = TestClient(app)
 
-    guard = json.loads((HERE / "guardrail_cases.json").read_text())
+    guard = json.loads((CASES / "guardrail_cases.json").read_text())
     right = total = 0
     for case in guard:
         if case.get("needs_model") and not args.url:
@@ -65,7 +67,7 @@ def main() -> int:
     print(f"Guardrail routing: {right}/{total} ({100 * right / max(1, total):.0f}%)")
 
     checks = {"plan": 0, "budget": 0, "time": 0, "stops": 0, "no_blocking_issue": 0}
-    cases = json.loads((HERE / "plan_cases.json").read_text())
+    cases = json.loads((CASES / "plan_cases.json").read_text())
     for case in cases:
         events = stream(client, args.url, {"text": case["text"]})
         plan = next((e for e in events if e["type"] == "plan"), None)

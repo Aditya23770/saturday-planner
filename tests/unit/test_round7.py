@@ -1,10 +1,10 @@
 """Round 7: quick questions that can't contradict themselves, places planned around what they're known for,
 moods to pick from, and plans that run from a few hours to two weeks."""
 
-from app.schemas import PlanRequest
+from app.contracts import PlanRequest
 from app.tools.preferences import canonical_question_id
 from tests.conftest import FakeLLM
-from tests.test_agent import final_plan, run
+from tests.unit.test_agent import final_plan, run
 
 
 def _asked(events):
@@ -49,6 +49,7 @@ def test_the_same_question_is_not_asked_twice(settings, world):
 
 def test_sunrise_and_sunset_are_worked_out_locally():
     from datetime import date
+
     from app.tools.sun import times
     t = times(13.37, 77.68, date(2026, 12, 19), 5.5)          # Nandi Hills in December
     assert "06:25" <= t["sunrise"] <= "06:45" and "17:45" <= t["sunset"] <= "18:05"
@@ -80,7 +81,8 @@ def test_a_start_time_the_person_chose_is_never_moved_for_a_sunrise(settings, wo
 
 def test_a_viewpoint_is_moved_to_sunset_when_the_day_covers_it():
     from datetime import date
-    from app.schemas import Candidate, Preferences
+
+    from app.contracts import Candidate, Preferences
     from app.tools import planning
     prefs = Preferences(city="Bangalore", budget=3000, hours=5, start_time="14:00", date="2026-12-19",
                         interests=["walks", "food"])
@@ -151,6 +153,7 @@ def test_a_longer_stay_is_planned_day_by_day_without_repeats(settings, world):
 
 def test_moods_endpoint_lists_every_mood():
     from fastapi.testclient import TestClient
+
     from app.main import app
     r = TestClient(app).get("/api/moods")
     assert r.status_code == 200

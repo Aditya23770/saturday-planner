@@ -14,17 +14,24 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from pydantic import ValidationError
 
-from app.contracts import ComposeOut, errors_text, schema_text
-from app.llm import BadJSON, LLMClient, LLMError, extract_json
-from app.schemas import Candidate, Issue, Plan, Preferences
+from app import prompts
+from app.contracts import (
+    Candidate,
+    ComposeOut,
+    Issue,
+    Plan,
+    Preferences,
+    errors_text,
+    schema_text,
+)
+from app.core.llm import BadJSON, LLMClient, LLMError, extract_json
 from app.tools import planning
 from app.tools.preferences import fmt_money
 
-PROMPT = (Path(__file__).parent / "prompts" / "planner.txt").read_text()
+PROMPT = prompts.load("planner")
 SYSTEM = PROMPT + "\n\nThe JSON inside <final> must match this JSON Schema exactly:\n" + schema_text(ComposeOut)
 
 TOOLS = {

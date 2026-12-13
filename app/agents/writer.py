@@ -8,16 +8,15 @@ app: the writer only writes words, and if it fails or runs late the planner's ow
 
 import re
 import time
-from pathlib import Path
 
 from pydantic import ValidationError
 
-from app.contracts import WriterOut
-from app.llm import LLMClient, LLMError
-from app.schemas import Plan, Preferences
+from app import prompts
+from app.contracts import Plan, Preferences, WriterOut
+from app.core.llm import LLMClient, LLMError
 from app.tools.preferences import fmt_money
 
-SYSTEM = (Path(__file__).parent / "prompts" / "writer.txt").read_text()
+SYSTEM = prompts.load("writer")
 _OPEN = re.compile(r"<(summary|tradeoffs|backup)>|<why\s+id\s*=\s*[\"']?([^\"'>\s]+)[\"']?\s*>")
 
 

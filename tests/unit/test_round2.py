@@ -1,9 +1,9 @@
 from datetime import date
 
-from app.schemas import PlanRequest
+from app.contracts import PlanRequest
 from app.tools.preferences import parse_range
 from app.tools.weather import score_day
-from tests.test_agent import final_plan, run
+from tests.unit.test_agent import final_plan, run
 
 SUN = date(2026, 12, 13)
 THU = date(2026, 12, 10)
@@ -34,7 +34,8 @@ def test_scoring_prefers_the_dry_day():
 
 def test_a_range_compares_days_then_plans_the_best(settings, world, monkeypatch):
     from datetime import datetime
-    from app import agent
+
+    from app.orchestrator import agent
     monkeypatch.setattr(agent, "_today", lambda req: (SUN, datetime(2026, 12, 13, 9, 0)))
     world.rain_days = {"2026-12-19"}
     req = PlanRequest(text="Bangalore next weekend, 4 hours, ₹2000, walks and food", day="")

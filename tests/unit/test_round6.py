@@ -6,10 +6,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.contracts import RecheckRequest
-from app.schemas import Candidate, PlanRequest, Preferences
+from app.contracts import Candidate, PlanRequest, Preferences, RecheckRequest
 from app.tools import planning, recheck
-from tests.test_agent import BRIEF, final_plan, run
+from tests.unit.test_agent import BRIEF, final_plan, run
 
 
 @pytest.fixture
@@ -18,7 +17,8 @@ def client(monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_PER_DAY", "1000")
     monkeypatch.delenv("KV_REST_API_URL", raising=False)
     monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
-    from app import main, ratelimit
+    from app import main
+    from app.core import ratelimit
     ratelimit.reset()
     return TestClient(main.app)
 
@@ -127,7 +127,7 @@ def test_recheck_endpoint_validates(client):
 
 def test_long_prose_is_trimmed_not_retried(settings, world):
     from tests.conftest import FakeLLM
-    from tests.test_contracts import GOOD
+    from tests.unit.test_contracts import GOOD
     long = {"options": [{**GOOD["options"][0], "summary": "word " * 300, "tradeoffs": ["very " * 100]}]}
     fake = FakeLLM(parse={"energy": "low"}, replies=[long])
     events = run(BRIEF, settings, world, fake)

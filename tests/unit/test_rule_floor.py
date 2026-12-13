@@ -1,6 +1,6 @@
 """Gaps the regression set found in the rules that work without the model."""
 
-from app.schemas import PlanRequest, PreviousPlan
+from app.contracts import PlanRequest, PreviousPlan
 from app.tools.preferences import CHAT, INJECTION, looks_like_edit, rule_preferences
 
 

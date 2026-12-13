@@ -6,12 +6,12 @@ from datetime import date
 import httpx
 from fastapi.testclient import TestClient
 
-from app.schemas import PlanRequest, PreviousPlan
+from app.contracts import PlanRequest, PreviousPlan
 from app.tools import events
 from app.tools.geo import nearest_city
 from app.tools.preferences import parse_day, rule_route
 from tests.conftest import FakeLLM
-from tests.test_agent import final_plan, run
+from tests.unit.test_agent import final_plan, run
 
 SUN = date(2026, 12, 13)
 
@@ -124,7 +124,8 @@ def test_daily_rate_limit(monkeypatch):
     monkeypatch.setenv("LLM_MODEL", "")
     monkeypatch.delenv("KV_REST_API_URL", raising=False)
     monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
-    from app import main, ratelimit
+    from app import main
+    from app.core import ratelimit
     ratelimit.reset()
     client = TestClient(main.app)
     codes = [client.post("/api/plan", json={"text": "hi"}, headers={"x-forwarded-for": "9.9.9.9"}).status_code
@@ -134,7 +135,8 @@ def test_daily_rate_limit(monkeypatch):
 
 def test_minute_limit_does_not_use_up_the_day(monkeypatch):
     import asyncio
-    from app import ratelimit
+
+    from app.core import ratelimit
     monkeypatch.delenv("KV_REST_API_URL", raising=False)
     monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
     ratelimit.reset()
@@ -147,8 +149,10 @@ def test_minute_limit_does_not_use_up_the_day(monkeypatch):
 
 def test_shared_store_counts_across_instances(monkeypatch):
     import asyncio
+
     import httpx
-    from app import ratelimit
+
+    from app.core import ratelimit
     counts: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -171,8 +175,10 @@ def test_shared_store_counts_across_instances(monkeypatch):
 
 def test_store_down_falls_back_to_memory(monkeypatch):
     import asyncio
+
     import httpx
-    from app import ratelimit
+
+    from app.core import ratelimit
     monkeypatch.setenv("KV_REST_API_URL", "https://store.example")
     monkeypatch.setenv("KV_REST_API_TOKEN", "t")
     ratelimit.reset()
@@ -193,7 +199,10 @@ def test_pages_needed_follows_the_model_then_the_interests():
 
 
 def test_zero_pages_skips_the_web(settings):
-    import asyncio, httpx
+    import asyncio
+
+    import httpx
+
     from app.tools.events import search_events
     async def go():
         async with httpx.AsyncClient() as http:
@@ -210,7 +219,10 @@ def test_budget_currency_words():
 
 
 def test_places_fall_back_to_nominatim_when_overpass_is_busy(world, monkeypatch):
-    import asyncio, httpx
+    import asyncio
+
+    import httpx
+
     from app.tools import places
     real_sleep = asyncio.sleep
     monkeypatch.setattr(places.asyncio, "sleep", lambda s: real_sleep(0))
@@ -228,7 +240,7 @@ def test_places_fall_back_to_nominatim_when_overpass_is_busy(world, monkeypatch)
 
 
 def test_checker_flags_a_missing_interest_and_a_cafe_crawl():
-    from app.schemas import Candidate, Plan, Preferences, Stop
+    from app.contracts import Candidate, Plan, Preferences, Stop
     from app.tools.planning import validate
     c = {i: Candidate(id=i, name=i, kind=k, category=cat, cost_pp=100, duration_min=60, indoor=True)
          for i, k, cat in [("a", "food", "cafe"), ("b", "food", "cafe"), ("d", "food", "cafe"), ("e", "activity", "bookshop")]}

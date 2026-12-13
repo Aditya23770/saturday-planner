@@ -23,8 +23,7 @@ Live: https://saturday-planner-pi.vercel.app
 ## How it works
 
 A small orchestrator in code runs five agents in order. Each one has a Pydantic contract for what goes in and
-what comes out, and its prompt is a fixed file in `app/agents/prompts/` (or `app/tools/preferences.py` for the
-extractor), so the model provider can cache it. The trace on the page uses the tool names from the brief.
+what comes out, and its prompt is a fixed file in `app/prompts/`, so the model provider can cache it. The trace on the page uses the tool names from the brief.
 
 ```
 request ──> parseUserPreferences ──> context builder ──────────> planner agent (ReAct) ──> validatePlan ──> writer agent
@@ -43,12 +42,36 @@ request ──> parseUserPreferences ──> context builder ──────�
 The full graph of nodes and branches, with the test for each, is in [`docs/pipeline-graph.md`](docs/pipeline-graph.md).
 
 - FastAPI on Vercel, one streaming endpoint (`POST /api/plan`) that sends newline-delimited JSON events, so the page shows each step as it happens.
-- Any OpenAI-compatible model, set by environment variables. Usually three calls a plan (extractor, planner, writer), a few more when the planner uses tools or fixes a problem, each answer validated against a contract in `app/contracts.py`.
+- Any OpenAI-compatible model, set by environment variables. Usually three calls a plan (extractor, planner, writer), a few more when the planner uses tools or fixes a problem, each answer validated against a contract in `app/contracts/`.
 - Two instant endpoints, `POST /api/reschedule` (swap) and `POST /api/recheck` (check again), reuse the same timing and checking code with no model call.
 - While it works, the page shows one animated line with what it is doing now, and the line goes away when the answer arrives.
 - No framework on the front end: one HTML file, one script, one stylesheet.
 
 Design notes are in [`docs/PRD.md`](docs/PRD.md) and [`docs/TRD.md`](docs/TRD.md), and each round of work has its own proposal in [`docs/rounds/`](docs/rounds/).
+
+## Project layout
+
+```
+api/index.py            Vercel entry point; loads the FastAPI app
+app/
+  main.py               HTTP endpoints: /api/plan (streamed), /api/reschedule, /api/recheck, /api/health
+  orchestrator/         agent.py runs the pipeline in order and streams each event to the page
+  agents/               the two model agents with loops: planner.py (ReAct) and writer.py (streamed write-up)
+  prompts/              every model prompt as a .txt file: persona, router (extractor), pick, compose, planner, writer
+  tools/                the tools the agents call: preferences, places, events, weather, sun, moods, getaways,
+                        costs, hours, planning (timing and validatePlan), recheck, geo
+  contracts/            every data shape: models.py (request, preferences, plan) and tool_io.py (model outputs,
+                        tool and API rows, stream events), all Pydantic
+  core/                 config.py (settings from env), llm.py (model client with repair), ratelimit.py
+  data/                 curated places, moods and getaway destinations as JSON
+public/                 the page: index.html, app.js, logic.js, clarify.js, styles.css
+scripts/                run on demand: regression.py and run_evals.py (offline or against a live URL)
+tests/
+  unit/                 pytest, all offline with a fake model
+  regression/           the question sets the scripts run
+  frontend/             node tests for the page logic and wiring
+docs/                   PRD, TRD, the pipeline graph and one note per round of work
+```
 
 ## Run it locally
 
@@ -65,14 +88,14 @@ Open http://localhost:8000. Without a model key it still plans, using the rule-b
 
 ```bash
 pytest                                   # unit, flow and pipeline-graph tests; every outside service is faked
-python benchmarks/run_evals.py           # guardrail routing and plan checks, offline
-python benchmarks/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
-python benchmarks/regression.py          # 35-question regression set, offline
+python scripts/run_evals.py           # guardrail routing and plan checks, offline
+python scripts/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
+python scripts/regression.py          # 35-question regression set, offline
 node --test tests/frontend/*.test.mjs    # page logic, wiring and quick-question tests
-python benchmarks/regression.py --url https://saturday-planner-pi.vercel.app --json report.json   # live, paced under the rate limit
+python scripts/regression.py --url https://saturday-planner-pi.vercel.app --json report.json   # live, paced under the rate limit
 ```
 
-The regression set ([`benchmarks/regression_cases.json`](benchmarks/regression_cases.json)) covers guardrails, core plans, diet and access needs, best-day ranges, groups and children, and follow-up edits. Each question is scored on several checks (route, budget, time, stop order, city, day, diet and access flags, group size, adults-only stops, number of options, trips and quick questions) and passes only when all of them do. Three questions need the model and run only live. The **Live evaluation** GitHub Action runs the same set against a deployed URL and keeps the report.
+The regression set ([`tests/regression/regression_cases.json`](tests/regression/regression_cases.json)) covers guardrails, core plans, diet and access needs, best-day ranges, groups and children, and follow-up edits. Each question is scored on several checks (route, budget, time, stop order, city, day, diet and access flags, group size, adults-only stops, number of options, trips and quick questions) and passes only when all of them do. Three questions need the model and run only live. The **Live evaluation** GitHub Action runs the same set against a deployed URL and keeps the report.
 
 ## Configuration
 

@@ -16,7 +16,7 @@ import time
 
 import httpx
 
-from app.schemas import Candidate
+from app.contracts import Candidate
 from app.tools.costs import typical
 
 # Listing sites the search is limited to. Overridable with EVENT_DOMAINS_IN / EVENT_DOMAINS_GLOBAL (comma-separated).
@@ -123,7 +123,9 @@ async def _tavily(query: str, sites: list[str], key: str, http: httpx.AsyncClien
 
 async def _keyless(query: str, limit: int) -> list[dict]:
     def run() -> list[dict]:
-        from ddgs import DDGS  # imported lazily: it is only needed on this fallback path
+        from ddgs import (
+            DDGS,  # imported lazily: it is only needed on this fallback path
+        )
         rows = DDGS().text(query, max_results=limit, timelimit="w")
         return [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")} for r in rows]
     return await asyncio.wait_for(asyncio.to_thread(run), timeout=7)

@@ -59,7 +59,7 @@ UI copy: `public/config.json` (examples, loader lines, occasion chips), with ran
 
 ## Testing
 - `tests/`: unit tests (parsers, router merge, guardrail rules, schedule, validator) and agent tests on a fake internet with a fake LLM (every fallback path).
-- `benchmarks/`: `plan_cases.json` and `guardrail_cases.json`, plus `run_evals.py` (offline with the fake LLM, or live against a URL). Outputs the pass rate per check.
+- `tests/regression/`: `plan_cases.json` and `guardrail_cases.json`, run by `scripts/run_evals.py` (offline with the fake LLM, or live against a URL). Outputs the pass rate per check.
 - Before each push: pytest, a secret scan (grep for key patterns), then a live check on Vercel.
 
 ## Deploy
