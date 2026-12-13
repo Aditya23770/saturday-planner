@@ -42,6 +42,39 @@ def _cap(n: int):
     return lambda v: v[:n] if isinstance(v, list) else v
 
 
+_URL_IN_TEXT = re.compile(r"\(?(https?://[^\s)]+)\)?\s*$")
+
+
+def _facts(n: int):
+    """Models sometimes write a fact as one string, "text (url)". Turn that into the object form and drop
+    any item that still has no page, so one stray line does not fail the whole summary."""
+    def f(value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        out = []
+        for item in value:
+            if isinstance(item, str):
+                m = _URL_IN_TEXT.search(item.strip())
+                if not m:
+                    continue
+                item = {"text": item[:m.start()].strip(" -:;,") or item, "url": m.group(1)}
+            if isinstance(item, dict) and isinstance(item.get("url"), str) and len(str(item.get("text") or "").strip()) >= 3:
+                item = {**item, "text": str(item["text"])[:220]}
+                out.append(item)
+        return out[:n]
+    return f
+
+
+def _fares(n: int):
+    """Keep only fare objects that carry a page and a number, so one odd entry does not fail the summary."""
+    def f(value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        return [x for x in value if isinstance(x, dict) and isinstance(x.get("url"), str)
+                and isinstance(x.get("low"), (int, float))][:n]
+    return f
+
+
 def _trim(n: int):
     """Prose that runs long is cut at a word boundary: a too-long sentence is not worth a repair call."""
     def f(value: Any) -> Any:
@@ -590,8 +623,8 @@ class ResearchBand(Contract):
 class ResearchOut(Contract):
     """What the pages say that the trip needs. summary stays under about 1,500 tokens."""
     summary: Text(5000) = ""
-    facts: Annotated[list[ResearchFact], BeforeValidator(_cap(12))] = []
-    fares: Annotated[list[ResearchFare], BeforeValidator(_cap(4))] = []
+    facts: Annotated[list[ResearchFact], BeforeValidator(_facts(12))] = []
+    fares: Annotated[list[ResearchFare], BeforeValidator(_fares(4))] = []
     stay_per_night: ResearchBand | None = None
     daily_spend: ResearchBand | None = None
     sources: Annotated[list[str], Field(max_length=10)] = []

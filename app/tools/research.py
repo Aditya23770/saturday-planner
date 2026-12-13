@@ -18,7 +18,8 @@ from app.contracts.tool_io import ResearchOut
 from app.core.llm import LLMClient, LLMError
 from app.prompts import load
 
-PAGES = int(os.getenv("RESEARCH_PAGES", "3") or 3)            # pages one trip search scrapes (credits scale with it)
+PAGES = int(os.getenv("RESEARCH_PAGES", "2") or 2)            # pages one trip search scrapes (credits scale with it)
+SEARCH_SECONDS = float(os.getenv("RESEARCH_SEARCH_SECONDS", "15") or 15)   # how long the search and scrape may take
 PAGE_CHARS = int(os.getenv("RESEARCH_PAGE_CHARS", "5000") or 5000)   # what the summariser reads of each page
 MAX_TOKENS = int(os.getenv("RESEARCH_MAX_TOKENS", "1500") or 1500)   # the summary's ceiling
 CACHE_SECONDS = 12 * 3600
@@ -58,14 +59,14 @@ def clean(markdown: str, limit: int = PAGE_CHARS) -> str:
     return out[:limit]
 
 
-async def scrape_search(query: str, key: str, http: httpx.AsyncClient, timeout: float = 12,
+async def scrape_search(query: str, key: str, http: httpx.AsyncClient, timeout: float = SEARCH_SECONDS,
                         limit: int = PAGES) -> list[dict]:
     """Firecrawl search with each result scraped in the same call. Returns [{title, url, markdown}]."""
     hit = _CACHE.get(f"{query}|{limit}")
     if hit and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    body = {"query": query, "limit": limit, "sources": ["web"],
-            "scrapeOptions": {"formats": ["markdown"], "onlyMainContent": True}}
+    body = {"query": query, "limit": limit, "sources": ["web"], "timeout": int(timeout * 1000) - 500,
+            "scrapeOptions": {"formats": ["markdown"], "onlyMainContent": True, "maxAge": 7 * 24 * 3600 * 1000}}
     response = await http.post("https://api.firecrawl.dev/v2/search", json=body, timeout=timeout,
                                headers={"Authorization": f"Bearer {key}"})
     response.raise_for_status()

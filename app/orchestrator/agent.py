@@ -10,6 +10,7 @@ run at the same time. Every step is streamed to the browser as it happens, which
 """
 
 import asyncio
+import logging
 import json
 import re
 import time
@@ -42,10 +43,15 @@ from app.tools.preferences import (
 )
 
 
+_log = logging.getLogger("saunter.trace")
+
+
 def step(sid: str, label: str, status: str, detail: str = "", ms: int | None = None, tool: str = "") -> dict:
     event = {"type": "step", "id": sid, "label": label, "status": status, "detail": detail, "tool": tool}
     if ms is not None:
         event["ms"] = ms
+    if status != "running":   # the trace in the server logs, so a live run can be checked step by step
+        _log.info("step %s %s %s%s", sid, status, (detail or "")[:160], f" ({ms} ms)" if ms is not None else "")
     return event
 
 
@@ -320,7 +326,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
 
     async def get_research():
         return await research.scrape_search(trip_search[0], settings.firecrawl_api_key, http,
-                                            timeout=min(12.0, settings.events_timeout_s))
+                                            timeout=research.SEARCH_SECONDS)
 
     for key, (label, tool) in labels.items():
         yield step(key, label, "running", tool=tool)
@@ -332,9 +338,13 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     results: dict[str, object] = {}
     pending = set(tasks)
     deadline = time.perf_counter() + max(settings.places_timeout_s, settings.events_soft_deadline_s) + 1
+    # reading the trip's cost pages (search plus scrape) gets longer: on a trip away the money depends on it
+    research_deadline = time.perf_counter() + research.SEARCH_SECONDS
     while pending:
         # Events have a soft deadline: once weather and places are in and the deadline passes, plan without them.
-        timeout = max(0.05, deadline - time.perf_counter())
+        waiting_on = {tasks[t] for t in pending}
+        until = research_deadline if time.perf_counter() >= deadline and waiting_on == {"research"} else deadline
+        timeout = max(0.05, until - time.perf_counter())
         done, pending = await asyncio.wait(pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             key, value = task.result()
@@ -371,12 +381,13 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                 else:
                     yield step(key, label, "done", f"{len(leads)} leads via {provider}", ms, tool)
         if pending and time.perf_counter() >= deadline:
-            for task in pending:
+            late = {t for t in pending if tasks[t] != "research" or time.perf_counter() >= research_deadline}
+            for task in late:
                 task.cancel()
                 key = tasks[task]
                 label, tool = labels[key]
                 yield step(key, label, "fallback", "Took too long; planning without it.", _ms(t0), tool)
-            pending = set()
+            pending = pending - late
 
     start_hour = int(prefs.start_time[:2])
     if span:
@@ -898,9 +909,42 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
         plan.title = f"Day {i}: {plan.stops[0].title} and {plan.stops[-1].title}" if len(plan.stops) > 1 else f"Day {i}"
         plan.day_label = dp.day_label
         plan.weather_note = wx["text"] if wx.get("known") else ""
-        plan.summary = " then ".join(s.title for s in plan.stops)[:300] + "."
+        plan.summary = _day_summary(plan, dp)
         out.append(plan)
     return out
+
+
+_KIND_WORDS = {"food": "a meal", "cafe": "a cafe stop", "beach": "the beach", "viewpoint": "a viewpoint",
+               "park": "a park", "museum": "a museum", "market": "a market", "temple": "a temple",
+               "music": "live music", "gallery": "a gallery", "walk": "a walk"}
+
+
+def _day_summary(plan: Plan, prefs: Preferences) -> str:
+    """A plain sentence for a later day, written from its stops: where it starts, what fills the middle and
+    where it ends, instead of a bare list of names."""
+    stops = plan.stops
+    if not stops:
+        return ""
+    def where(s) -> str:
+        return f" in {s.area}" if s.area and s.area.lower() not in s.title.lower() else ""
+    first, last, middle = stops[0], stops[-1], stops[1:-1]
+    kinds: list[str] = []
+    for s in middle:
+        k = s.category or s.kind
+        w = _KIND_WORDS.get(k, s.title)
+        if w not in kinds:
+            kinds.append(w)
+    veg = " vegetarian-friendly" if (prefs.vegetarian or prefs.vegan) else ""
+    mid = ""
+    if middle:
+        mid = ", then " + (", ".join(kinds[:-1]) + " and " + kinds[-1] if len(kinds) > 1 else kinds[0])
+        mid = mid.replace("a cafe stop", f"a{veg} cafe stop" if veg else "a cafe stop").replace("a meal", f"a{veg} meal" if veg else "a meal")
+    end = f", and ends at {last.title}{where(last)}" if len(stops) > 1 else ""
+    text = f"Starts at {first.title}{where(first)}{mid}{end}."
+    paid = sum(s.cost + s.travel_cost for s in stops)
+    if paid <= 0:
+        text += " Everything on this day is free."
+    return text[:300]
 
 
 def _rule_tradeoffs(prefs: Preferences, plan: Plan, wx: dict) -> list[str]:
