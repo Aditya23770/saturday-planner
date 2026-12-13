@@ -44,3 +44,12 @@ def test_several_from_prices_for_one_mode_make_a_range():
         {"mode": "flight", "low": 2500, "currency": "INR", "url": "https://example.com/b"}]})
     assert research.fare_check(out, "flight", "INR", 4210, 7020)[:2] == (2500, 4999)
     assert research.fare_check(out, "train", "INR", 1640, 2220) is None
+
+
+def test_a_stay_band_in_dollars_is_converted_for_a_rupee_trip():
+    from app.tools import research
+    out = ResearchOut.model_validate({"stay_per_night": {"low": 27, "high": 75, "currency": "USD",
+                                                         "url": "https://example.com/s"}})
+    assert research.band_check(out.stay_per_night, "INR", 2200, prefer_low=True) == 27 * 85
+    assert research.band_check(out.stay_per_night, "INR", 2200) == 51 * 85
+    assert research.band_check(out.stay_per_night, "XXX", 2200) is None

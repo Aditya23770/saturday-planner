@@ -650,11 +650,49 @@ class ResearchBand(Contract):
     url: Annotated[str, Field(max_length=600)] = ""
 
 
+def _prices(n: int):
+    """Keep only price objects with a number, a currency and a page; turn "27" into 27."""
+    def f(value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        out = []
+        for x in value:
+            if not isinstance(x, dict) or not isinstance(x.get("url"), str):
+                continue
+            amount = x.get("amount")
+            if isinstance(amount, str):
+                try:
+                    amount = float(amount.replace(",", "").strip())
+                except ValueError:
+                    continue
+            if not isinstance(amount, (int, float)) or amount <= 0 or not x.get("currency"):
+                continue
+            per = str(x.get("per") or "trip").lower().replace(" ", "_").replace("-", "_")
+            if per not in ("night", "person", "day", "one_way", "return", "trip", "ticket", "meal"):
+                per = "trip"
+            out.append({**x, "amount": float(amount), "per": per})
+        return out[:n]
+    return f
+
+
+class ResearchPrice(Contract):
+    """One price as the page wrote it. The code fills amount_inr and rate_note from today's rate; the
+    planner and the writer read both, so nothing is converted by the model."""
+    label: Text(120, min_length=2)
+    amount: Annotated[float, Field(gt=0)]
+    currency: Currency
+    per: Literal["night", "person", "day", "one_way", "return", "trip", "ticket", "meal"] = "trip"
+    url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
+    amount_inr: float = 0
+    rate_note: Text(160) = ""
+
+
 class ResearchOut(Contract):
     """What the pages say that the trip needs. summary stays under about 1,500 tokens."""
     summary: Text(5000) = ""
     facts: Annotated[list[ResearchFact], BeforeValidator(_facts(12))] = []
     fares: Annotated[list[ResearchFare], BeforeValidator(_fares(4))] = []
+    prices: Annotated[list[ResearchPrice], BeforeValidator(_prices(12))] = []
     stay_per_night: ResearchBand | None = None
     daily_spend: ResearchBand | None = None
     sources: Annotated[list[str], Field(max_length=10)] = []

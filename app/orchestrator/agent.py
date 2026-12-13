@@ -26,7 +26,7 @@ from app.contracts import Candidate, JourneyInfo, PickOut, Plan, PlanRequest, Pr
 from app.core.config import Settings
 from app.core.llm import LLMClient, LLMError
 from app.tools import events as events_tool
-from app.tools import research
+from app.tools import fx, research
 from app.orchestrator import report as report_tool
 from app.tools import explore, geo, getaways, places, planning, sun, travel, weather
 from app.tools import nudges as nudge_tool
@@ -325,6 +325,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         labels["research"] = ("Looking up what the trip really costs", "searchWeb")
 
     async def get_research():
+        # today's exchange rates load beside the search (free, cached 12 hours), so foreign page prices convert
+        asyncio.create_task(fx.ensure(http))
         found = await asyncio.gather(*(research.scrape_search(q, settings.firecrawl_api_key, http,
                                                               timeout=research.SEARCH_SECONDS)
                                        for q in trip_search[:2]), return_exceptions=True)
@@ -465,7 +467,15 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                            timeout=min(14.0, room))
         except asyncio.TimeoutError:
             notes = None
+        if notes and research.foreign(notes, prefs.currency):
+            try:   # usually loaded already beside the search; wait briefly if not
+                await asyncio.wait_for(fx.ensure(http), timeout=fx.TIMEOUT)
+            except asyncio.TimeoutError:
+                pass
+        research.convert_prices(notes, prefs.currency)
         if notes:
+            _log.info("research rates %s prices %s", fx.status(),
+                      [(p.label[:30], p.amount, p.currency, p.amount_inr) for p in notes.prices])
             _log.info("research fares %s stay %s daily %s", [(f.mode, f.low, f.high, f.currency, f.one_way) for f in notes.fares],
                       notes.stay_per_night and (notes.stay_per_night.low, notes.stay_per_night.high, notes.stay_per_night.currency),
                       notes.daily_spend and (notes.daily_spend.low, notes.daily_spend.high, notes.daily_spend.currency))
@@ -498,7 +508,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     stay_kind = travel.tier(trip_total / max(1, prefs.days), prefs.currency)
     rooms = -(-max(1, prefs.people) // 2)
     night = travel.night_price(stay_kind, prefs.currency, 0, city)
-    seen_night = research.band_check(notes.stay_per_night if notes else None, prefs.currency, night)
+    seen_night = research.band_check(notes.stay_per_night if notes else None, prefs.currency, night,
+                                     prefer_low=stay_kind != "hotel")
     if seen_night:
         night = round(seen_night, -1)
     essentials = 0.0
@@ -537,7 +548,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                                          f" budget, so the days are kept cheap.")
             left = trip_total * 0.2
         prefs.budget = round(left / max(1, prefs.days), 2)
-    research_text = research.as_context(notes)
+    research_text = research.as_context(notes, currency=prefs.currency)
     info = results.get("persona") if isinstance(results.get("persona"), dict) else {}
     place_persona = explore.persona_line(city, info)
     log = [("geocodeCity", f"{city} centre, starting from your location" if start else f"{city} centre"),
@@ -649,7 +660,11 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             if seen_night:
                 stay.per_night = night * rooms
                 stay.total = stay.per_night * nights
-                stay.note = "Price per night read from the web pages above; check live rates before you book."
+                band_cur = (notes.stay_per_night.currency or "").upper() if notes and notes.stay_per_night else ""
+                stay.note = ("Price per night read from the web pages above"
+                             + (f", converted from {band_cur} at {fx.note(band_cur, prefs.currency)}"
+                                if band_cur and band_cur != prefs.currency.upper() else "")
+                             + "; check live rates before you book.")
             yield step("stay", "Finding a place to stay near the plan", "done", label, _ms(t0), "getStays")
         plan.journey, plan.stay = journey, stay
         plan.essentials = essentials

@@ -16,6 +16,7 @@ import httpx
 from app.contracts.models import Preferences
 from app.contracts.tool_io import ResearchOut
 from app.core.llm import LLMClient, LLMError
+from app.tools import fx
 from app.prompts import load
 
 PAGES = int(os.getenv("RESEARCH_PAGES", "2") or 2)            # pages one trip search scrapes (credits scale with it)
@@ -108,6 +109,7 @@ async def summarise(llm: LLMClient, prefs: Preferences, pages: list[dict], origi
     known = {p["url"] for p in pages}
     out.facts = [f for f in out.facts if f.url in known]   # a fact must point at a page we gave it
     out.fares = [f for f in out.fares if f.url in known]
+    out.prices = [p for p in out.prices if p.url in known]
     for band in ("stay_per_night", "daily_spend"):
         b = getattr(out, band)
         if b and b.url not in known:
@@ -117,19 +119,43 @@ async def summarise(llm: LLMClient, prefs: Preferences, pages: list[dict], origi
     return out
 
 
-def as_context(out: ResearchOut | None, limit: int = 6000) -> str:
-    """The research as text for the planner and the writer."""
+def _money(amount: float, frm: str, currency: str) -> str:
+    """"₹2,295 (27 USD)" when the page used another currency, "₹2,295" when it didn't."""
+    frm = (frm or currency).upper()
+    if frm == currency.upper():
+        return f"{amount:,.0f} {frm}"
+    c = fx.convert(amount, frm, currency)
+    if not c:
+        return f"{amount:g} {frm} (no rate for this currency)"
+    return f"{c.amount:,.0f} {currency.upper()} ({amount:g} {frm}{'' if c.live else ', typical rate'})"
+
+
+def as_context(out: ResearchOut | None, limit: int = 6000, currency: str = "INR") -> str:
+    """The research as text for the planner and the writer. Every figure is given in the plan's currency, with
+    the page's own figure beside it when the page used another one."""
     if not out:
         return ""
-    lines = ["Web research (read from scraped pages; every figure has its page):", out.summary]
+    lines = ["Web research (read from scraped pages; every figure has its page, and every price is already in "
+             f"{currency.upper()}: use these figures, never convert again):", out.summary]
     for f in out.facts:
         lines.append(f"- {f.text} ({f.url})")
     for f in out.fares:
-        hi = f" to {f.high:g}" if f.high and f.high > f.low else ""
-        lines.append(f"- Fare, {f.mode}{' one way' if f.one_way else ' return'}: {f.low:g}{hi} {f.currency} ({f.url})")
+        lo = _money(f.low, f.currency, currency)
+        hi = f" to {_money(f.high, f.currency, currency)}" if f.high and f.high > f.low else ""
+        lines.append(f"- Fare, {f.mode}{' one way' if f.one_way else ' return'}: {lo}{hi} ({f.url})")
+    for p in out.prices:
+        lines.append(f"- {p.label}, per {p.per.replace('_', ' ')}: {_money(p.amount, p.currency, currency)} ({p.url})")
     for name, b in (("Stay per night", out.stay_per_night), ("Spending per person per day", out.daily_spend)):
         if b and b.low:
-            lines.append(f"- {name}: {b.low:g} to {b.high or b.low:g} {b.currency} ({b.url})")
+            lines.append(f"- {name}: {_money(b.low, b.currency, currency)} to "
+                         f"{_money(b.high or b.low, b.currency, currency)} ({b.url})")
+    rates = sorted({c.upper() for c in [f.currency for f in out.fares] + [p.currency for p in out.prices]
+                    + [b.currency for b in (out.stay_per_night, out.daily_spend) if b and b.currency]
+                    if c and c.upper() != currency.upper()})
+    for code in rates:
+        c = fx.convert(1, code, currency)
+        if c:
+            lines.append(f"- Rate used: 1 {code} = {c.amount:,.2f} {currency.upper()}, {c.note}.")
     return "\n".join(x for x in lines if x)[:limit]
 
 
@@ -141,9 +167,12 @@ def fare_check(out: ResearchOut | None, mode: str, currency: str, estimate_low: 
     mid = (estimate_low + estimate_high) / 2 or estimate_low
     seen: list[tuple[float, float, str]] = []
     for f in out.fares:
-        if f.mode != mode or f.currency.upper() != currency.upper() or f.low <= 0:
+        if f.mode != mode or f.low <= 0 or convert(1, f.currency, currency) is None:
             continue
-        low, high = (f.low, f.high or f.low) if f.one_way else (f.low / 2, (f.high or f.low) / 2)
+        rate = convert(1, f.currency, currency)
+        low, high = (f.low * rate, (f.high or f.low) * rate)
+        if not f.one_way:
+            low, high = low / 2, high / 2
         if mid and 0.4 * mid <= (low + high) / 2 <= 1.6 * mid:
             seen.append((low, high, f.url))
     if not seen:
@@ -152,9 +181,40 @@ def fare_check(out: ResearchOut | None, mode: str, currency: str, estimate_low: 
     return round(min(x[0] for x in seen)), round(max(x[1] for x in seen)), seen[0][2]
 
 
-def band_check(band, currency: str, estimate: float) -> float | None:
-    """A price band's middle, kept only when it is in the same currency and 0.4 to 2.5 times our estimate."""
-    if not band or not band.low or band.currency.upper() != currency.upper():
+def convert(amount: float, frm: str, to: str) -> float | None:
+    """A page's price in the plan's currency at today's rate (a typical one when no live rate is at hand), or
+    None for a currency we don't know."""
+    out = fx.convert(amount, frm, to)
+    return out.amount if out else None
+
+
+def convert_prices(out: ResearchOut | None, currency: str = "INR") -> None:
+    """Fill each price's rupee figure (or the plan's currency) and say which rate made it."""
+    if not out:
+        return
+    for p in out.prices:
+        c = fx.convert(p.amount, p.currency, currency)
+        if c:
+            p.amount_inr = round(c.amount, 2)
+            p.rate_note = c.note
+
+
+def foreign(out: ResearchOut | None, currency: str) -> bool:
+    """Whether any figure the pages gave is in another currency, so today's rates are worth fetching."""
+    if not out:
+        return False
+    codes = [f.currency for f in out.fares] + [p.currency for p in out.prices]
+    codes += [b.currency for b in (out.stay_per_night, out.daily_spend) if b and b.currency]
+    return any(c and c.upper() != currency.upper() for c in codes)
+
+
+def band_check(band, currency: str, estimate: float, prefer_low: bool = False) -> float | None:
+    """A price band in the plan's currency (converted at a typical rate when the page used another), kept only
+    when it is 0.4 to 2.5 times our estimate. A budget trip takes the low end of the band, others its middle."""
+    if not band or not band.low:
         return None
-    mid = (band.low + (band.high or band.low)) / 2
-    return mid if not estimate or 0.4 * estimate <= mid <= 2.5 * estimate else None
+    low, high = convert(band.low, band.currency, currency), convert(band.high or band.low, band.currency, currency)
+    if low is None or high is None:
+        return None
+    value = low if prefer_low else (low + high) / 2
+    return value if not estimate or 0.4 * estimate <= value <= 2.5 * estimate else None
