@@ -239,6 +239,11 @@
         (p.extra_days || []).length && !p.trip ? meter("Days", `${p.extra_days.length + 1} planned`, 0)
         : p.trip ? meter("Out for", p.trip.back_by ? `${p.trip.leave_at} to ${p.trip.back_by}` : `${p.trip.nights + 1} days`, 0)
           : meter("Time", `${dur(p.total_minutes)} of ${dur(lim)}`, p.total_minutes / Math.max(1, lim)))));
+    if ((p.overview || []).length) {
+      card.append(el("div", { class: "drive overview" },
+        el("p", {}, el("strong", { text: p.overview[0] })),
+        ...p.overview.slice(1).map((line) => el("p", { class: "hint", text: line }))));
+    }
     if (p.trip) {
       const tr = p.trip;
       card.append(el("div", { class: "drive" },

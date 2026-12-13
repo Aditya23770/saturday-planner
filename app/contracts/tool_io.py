@@ -267,8 +267,9 @@ def _drop_bad(value: Any) -> Any:
 
 
 class ComposeOut(Contract):
-    """Model call 2: one to three plans, each a list of place ids with minutes and a reason."""
-    options: Annotated[list[OptionOut], BeforeValidator(_cap(3)), Field(min_length=1)]
+    """Model call 2: one to three plans (or one per day of a longer stay, up to 7), each a list of place ids
+    with minutes and a reason."""
+    options: Annotated[list[OptionOut], BeforeValidator(_cap(7)), Field(min_length=1)]
     dropped: Annotated[list[DroppedOut], BeforeValidator(_drop_bad)] = []
 
     @model_validator(mode="before")

@@ -237,6 +237,7 @@ class Plan(BaseModel):
     journey: JourneyInfo | None = None   # getting there from the home city, for a trip away
     stay: StayInfo | None = None         # where to stay, for a trip away
     extra_days: list["Plan"] = Field(default_factory=list)   # day two of a weekend away
+    overview: list[str] = Field(default_factory=list)  # a longer stay: the dates picked and why, then every place
     essentials: float = 0     # a trip away: meals and local rides the stops don't cover, every day, for everyone
 
 

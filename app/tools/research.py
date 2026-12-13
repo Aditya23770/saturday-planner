@@ -218,3 +218,33 @@ def band_check(band, currency: str, estimate: float, prefer_low: bool = False) -
         return None
     value = low if prefer_low else (low + high) / 2
     return value if not estimate or 0.4 * estimate <= value <= 2.5 * estimate else None
+
+
+_NOT_AN_ACTIVITY = re.compile(r"\b(hotel|hostel|room|stay|night|flight|airfare|fare|visa|sim|taxi|grab|bus|train|meal|food)\b", re.I)
+_ACTIVITY_TAGS = (
+    (re.compile(r"theme park|water ?park|skyworld|zip ?line|climb|hik|trek|raft|adventure|cable car|skytrek|jungle|canopy", re.I), "adventure"),
+    (re.compile(r"temple|cave|heritage|cultur|museum|mosque|old town|history|tour", re.I), "history"),
+    (re.compile(r"market|mall|shopping|bazaar", re.I), "shopping"),
+    (re.compile(r"island|beach|snorkel|dive", re.I), "beach"),
+)
+
+
+def activity_candidates(notes, currency: str, have: set[str]) -> list:
+    """Things to do that the cost pages priced (a theme park ticket, a caves day tour), as places a longer stay
+    can fill a day with. Hotels, fares and meals are left out; each keeps the page it came from."""
+    from app.contracts import Candidate
+    out = []
+    for i, p in enumerate((notes.prices if notes else [])[:12]):
+        name = re.sub(r"\s*\(.*?\)\s*", " ", p.label).strip(" -:,")
+        if (not p.amount_inr or p.per in ("night", "meal", "one_way", "return") or _NOT_AN_ACTIVITY.search(p.label)
+                or name.lower() in have):
+            continue
+        tags = [tag for rx, tag in _ACTIVITY_TAGS if rx.search(p.label)]
+        if not tags:
+            continue
+        site = re.sub(r"^https?://(www[.])?", "", p.url).split("/")[0]
+        out.append(Candidate(id=f"web-act-{i}", name=name[:80], kind="activity", category="attraction",
+                             cost_pp=round(p.amount_inr, -1), duration_min=240, indoor=False, tags=tags,
+                             source="web", url=p.url, note=f"Price read from {site}; check before you book."))
+        have.add(name.lower())
+    return out

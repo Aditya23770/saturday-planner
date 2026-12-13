@@ -76,6 +76,12 @@ def _ms(t0: float) -> int:
     return int((time.perf_counter() - t0) * 1000)
 
 
+def places_radius(base: int, days: int) -> int:
+    """How far to search for places: the usual radius for a day, wider for each extra day of a longer stay
+    (a week in a city needs places beyond its centre), up to 15 km."""
+    return base if days <= 1 else min(15000, int(base * (1 + (days - 1) / 2)))
+
+
 def generic_candidates(prefs: Preferences) -> list[Candidate]:
     """Last resort when no place data could be fetched: honest, unnamed suggestions."""
     from app.tools.costs import typical
@@ -280,7 +286,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
 
     async def get_places():
         return await places.osm_places(loc["lat"], loc["lon"], prefs.interests, prefs.vegetarian, prefs.currency,
-                                       http, settings.places_radius_m, settings.places_timeout_s)
+                                       http, places_radius(settings.places_radius_m, prefs.days if long_stay else 1),
+                                       settings.places_timeout_s)
 
     async def get_events():
         when = f"{span[0].isoformat()}..{span[-1].isoformat()}" if span else prefs.date
@@ -367,7 +374,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             label, tool = labels[key]
             ms = _ms(t0)
             if isinstance(value, Exception):
-                fallback = {"weather": "Forecast unavailable; the plan keeps an indoor backup.",
+                fallback = {"weather": "No forecast for that date yet; planning for fair weather, with an indoor backup.",
                             "places": "OpenStreetMap did not answer in time; using a fallback list.",
                             "events": "Event search unavailable; planning with mapped places only.",
                             "persona": "No summary of the place found; planning from what you asked.",
@@ -495,6 +502,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     plan_days = span or stay_days or [day]
     candidates = list(found) + [c for c in leads if not events_tool.is_listing(c.name, c.url)
                                 and not events_tool.is_stale(f"{c.name} {c.url}", c.note, plan_days)]
+    if long_stay:
+        candidates += research.activity_candidates(notes, prefs.currency, {c.name.lower() for c in candidates})
     candidates = planning.drop_avoided(candidates, req.avoid)   # places marked "not for me" never come back
     by_id = {c.id: c for c in candidates}
     on_screen = [i for i in (req.previous.stop_ids if is_edit and req.previous else []) if i in by_id]
@@ -506,7 +515,7 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     # code checker holds to every limit.
     plan: Plan | None = None
     data = None
-    want = 1 if is_edit or long_stay else settings.plan_options
+    want = 1 if is_edit else prefs.days if long_stay else settings.plan_options
     journey = results.get("travel") if isinstance(results.get("travel"), JourneyInfo) else None
     trip_away = bool(journey) or (long_stay and prefs.plan_type == "trip_away")
     nights = max(0, prefs.days - 1) if trip_away else 0
@@ -598,7 +607,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         async for item in planner_agent.run(llm, prefs, candidates, wx, city, persona=persona, change=change,
                                             on_screen=on_screen, options=want, max_steps=settings.planner_max_steps,
                                             max_tools=settings.planner_max_tools, retries=settings.planner_retries, deadline=deadline,
-                                            max_tokens=settings.compose_max_tokens, kit=kit, report=report,
+                                            max_tokens=(min(6000, settings.compose_max_tokens + 450 * (prefs.days - 1))
+                                                        if long_stay else settings.compose_max_tokens),
+                                            kit=kit, report=report, days=prefs.days if long_stay else 1,
                                             label="Changing the plan" if is_edit else "Planning with tools"):
             if isinstance(item, tuple):
                 result = item[1]
@@ -644,12 +655,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     plan.sources = sources
     options = [plan]
     if long_stay:
-        plan.extra_days = _more_days(plan, prefs, candidates, by_id, stay_forecasts, stay_days, city, loc)
+        plan.extra_days = _more_days(plan, prefs, candidates, by_id, stay_forecasts, stay_days, city, loc,
+                                     model_days=planning.options_of(data)[1:] if plan.composed_by == "model" else [])
         plan.label = f"{1 + len(plan.extra_days)} days in {city}"
         plan.title = f"Day 1: {plan.title}" if plan.title and not plan.title.startswith("Day 1") else plan.title
         if len(plan.extra_days) + 1 < prefs.days:
-            prefs.assumptions.append(f"I found enough different places for {1 + len(plan.extra_days)} days, so the "
-                                     f"rest are yours to fill; ask me for ideas for any day.")
+            prefs.assumptions.append(f"The places worth your time fill {1 + len(plan.extra_days)} days well, so the "
+                                     f"other days are free to rest or wander; ask me for ideas for any of them.")
+        plan.overview = _trip_overview(plan, prefs, stay_days, stay_forecasts)
         if stay_days and (stay_days[0] - today).days > 15:
             prefs.assumptions.append("The forecast only reaches 16 days ahead, so check the weather closer to the trip.")
     elif not is_edit:
@@ -940,16 +953,44 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
 
 
 def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_id: dict[str, Candidate],
-               forecasts: dict, days: list[date], city: str, loc: dict) -> list[Plan]:
+               forecasts: dict, days: list[date], city: str, loc: dict, model_days: list[dict] | None = None) -> list[Plan]:
     """Days 2 to N of a longer stay, each with places not used on an earlier day, its own forecast and its own
-    sunrise and sunset. Stops when the places run out rather than repeating them."""
+    sunrise and sunset. The planner's own day plans come first when they pass the checks; the rules fill any
+    day left. Stops when the places run out rather than repeating them."""
     used = {s.candidate_id for s in first.stops}
     out: list[Plan] = []
     offset = KNOWN_CITIES.get(city, {}).get("utc_offset")
-    for i, d in enumerate(days[1:], start=2):
+    model_days = list(model_days or [])
+    # the planner may say the trip fits in fewer days; then the rules don't pad the rest with filler
+    last = 1 + len(model_days) if model_days and first.composed_by == "model" else len(days)
+    for i, d in enumerate(days[1:last], start=2):
         dp = prefs.model_copy(deep=True)
         dp.date, dp.day_label = d.isoformat(), d.strftime("%A %-d %b")
         wx = weather.summarise(forecasts.get(d.isoformat()), int(dp.start_time[:2]), dp.hours)
+        plan = None
+        while model_days and plan is None:   # the planner's day, unless it repeats a place or breaks a limit
+            opt = model_days.pop(0)
+            picks, unknown = planning.picks_from_model(opt, by_id)
+            picks = [p for p in picks if p[0].id not in used]
+            if unknown or len(picks) < 2:
+                continue
+            draft = planning.finish(planning.schedule(planning._fit_time(picks, dp, city), dp, city), opt)
+            draft.composed_by = "model"
+            if not any(x.severity == "error" and x.code != "missing_interest"
+                       for x in planning.validate(draft, dp, by_id, wx)):
+                plan = draft
+        if plan is not None:
+            plan = planning.time_specials(plan, dp, city, sun.times(loc["lat"], loc["lon"], d, offset), by_id, wx)
+            plan.issues = planning.validate(plan, dp, by_id, wx)
+            used |= {s.candidate_id for s in plan.stops}
+            plan.title = plan.title if plan.title and not plan.title.startswith("Day") else (
+                f"Day {i}: {plan.stops[0].title} and {plan.stops[-1].title}")
+            plan.title = plan.title if plan.title.startswith("Day") else f"Day {i}: {plan.title}"
+            plan.day_label = dp.day_label
+            plan.weather_note = wx["text"] if wx.get("known") else ""
+            plan.summary = plan.summary or _day_summary(plan, dp)
+            out.append(plan)
+            continue
         plan = planning.rule_plan(dp, candidates, wx, city, exclude=used)
         if len(plan.stops) < 2:   # repeat a good meal before giving up on a day
             food_ids = {c.id for c in candidates if c.kind == "food"}
@@ -967,6 +1008,37 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
         plan.summary = _day_summary(plan, dp)
         out.append(plan)
     return out
+
+
+def _trip_overview(plan: Plan, prefs: Preferences, days: list[date], forecasts: dict) -> list[str]:
+    """The answer to "which days?" first, then every place the trip covers, so the person sees the whole
+    trip before the day by day plan."""
+    if not days:
+        return []
+    k = 1 + len(plan.extra_days)
+    first, last = days[0], days[min(k, len(days)) - 1]
+    span = (f"{first.strftime('%a %-d %b')} to {last.strftime('%a %-d %b')}" if k > 1
+            else first.strftime("%a %-d %b"))
+    month_only = any(a.startswith("You gave a month") for a in prefs.assumptions)
+    if forecasts:
+        why = "the forecast looks best for these days."
+    elif month_only:
+        why = (f"you gave {first.strftime('%B')}, not dates, and the forecast doesn't reach that far yet, so I took "
+               f"the first full week from a Saturday, planned for fair weather.")
+    else:
+        why = "the dates you gave."
+    lines = [f"Your {k} day{'s' if k > 1 else ''}: {span}, because {why}"]
+    if k < prefs.days:
+        lines.append(f"You asked for {prefs.days} days; the places worth your time fit well in {k}, "
+                     f"so the rest are free.")
+    names: list[str] = []
+    for day in [plan] + list(plan.extra_days):
+        for s in day.stops:
+            if s.title not in names:
+                names.append(s.title)
+    if names:
+        lines.append("Places across the trip: " + ", ".join(names[:30]) + ".")
+    return lines
 
 
 _KIND_WORDS = {"food": "a meal", "cafe": "a cafe stop", "beach": "the beach", "viewpoint": "a viewpoint",

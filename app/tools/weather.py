@@ -104,7 +104,7 @@ def summarise(forecast: dict | None, start_hour: int, hours: float) -> dict:
 def _summarise(forecast: dict | None, start_hour: int, hours: float) -> dict:
     """Rain risk and temperature inside the planned window, plus which hours to keep indoors."""
     if not forecast or not forecast.get("hours"):
-        return {"known": False, "text": "Forecast unavailable, so the plan keeps an indoor backup.",
+        return {"known": False, "text": "No forecast for that date yet, so the plan assumes fair weather and keeps an indoor backup.",
                 "rainy_hours": [], "rain_risk": "unknown"}
     end_hour = min(23, start_hour + int(round(hours + 0.49)))
     window = [h for h in forecast["hours"] if start_hour <= h["hour"] <= end_hour] or forecast["hours"]

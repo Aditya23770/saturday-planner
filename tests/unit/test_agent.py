@@ -88,7 +88,7 @@ def test_everything_down_still_answers(settings, world):
     events = run(req, settings, world, None)
     plan = final_plan(events)["plan"]
     assert len(plan["stops"]) >= 2
-    assert "unavailable" in plan["weather_note"].lower()
+    assert "no forecast" in plan["weather_note"].lower()
 
 
 def test_rain_keeps_outdoor_stops_out(settings, world):

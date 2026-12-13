@@ -353,14 +353,18 @@ class Result:
 async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str, *,
               persona: str = "", change: str = "", on_screen: list[str] | None = None, options: int = 1,
               max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
-              label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = ""):
+              label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = "", days: int = 1):
     box = Toolbox(prefs, candidates, weather, city, kit)
-    n = 1 if change else max(1, min(options, 3))
+    n = 1 if change else max(1, min(options, 7 if days > 1 else 3))
     context = planning.compose_input(prefs, candidates, weather, change, on_screen)
     if report:
         context = report + "\n\n" + context
     if kit is None:
         context += "\nOnly getActivityOptions, getFoodOptions, estimateCost and validatePlan are available now."
+    if days > 1 and not change:
+        context += (f"\nThis is a {days}-day stay. Send one option per day, in order (option 1 is day 1), up to {days}."
+                    " No place on two days. The budget and time above are for each day."
+                    " If the places worth seeing fit well in fewer days, send fewer and say so in day 1's tradeoffs.")
     context += f"\nOptions to make: {n}. Tool calls you may use: {max_tools}."
     if kit is not None and kit.searches_left:
         context += f" Web searches you may use: {kit.searches_left}."
