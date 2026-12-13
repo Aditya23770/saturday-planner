@@ -1429,4 +1429,6 @@ def _stats(started: float, llm: LLMClient | None) -> dict:
         u = llm.usage
         stats.update({"llm_calls": u.calls, "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
                       "cached_tokens": u.cached_tokens, "llm_ms": u.ms, "model": llm.model})
+    # one line per answer for latency reports (P50 and P90 from the logs); never shown to the person
+    logger.info("request done in %d ms, %d model calls", stats["total_ms"], stats["llm_calls"])
     return stats
