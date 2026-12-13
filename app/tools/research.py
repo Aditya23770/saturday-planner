@@ -141,9 +141,12 @@ def fare_check(out: ResearchOut | None, mode: str, currency: str, estimate_low: 
     mid = (estimate_low + estimate_high) / 2 or estimate_low
     seen: list[tuple[float, float, str]] = []
     for f in out.fares:
-        if f.mode != mode or f.currency.upper() != currency.upper() or f.low <= 0:
+        if f.mode != mode or f.low <= 0 or convert(1, f.currency, currency) is None:
             continue
-        low, high = (f.low, f.high or f.low) if f.one_way else (f.low / 2, (f.high or f.low) / 2)
+        rate = convert(1, f.currency, currency)
+        low, high = (f.low * rate, (f.high or f.low) * rate)
+        if not f.one_way:
+            low, high = low / 2, high / 2
         if mid and 0.4 * mid <= (low + high) / 2 <= 1.6 * mid:
             seen.append((low, high, f.url))
     if not seen:
@@ -152,9 +155,28 @@ def fare_check(out: ResearchOut | None, mode: str, currency: str, estimate_low: 
     return round(min(x[0] for x in seen)), round(max(x[1] for x in seen)), seen[0][2]
 
 
-def band_check(band, currency: str, estimate: float) -> float | None:
-    """A price band's middle, kept only when it is in the same currency and 0.4 to 2.5 times our estimate."""
-    if not band or not band.low or band.currency.upper() != currency.upper():
+# units of each currency per US dollar, rounded typical rates: enough to compare a page's price with ours
+PER_USD = {"USD": 1.0, "INR": 85.0, "EUR": 0.92, "GBP": 0.79, "MYR": 4.4, "THB": 34.0, "SGD": 1.33,
+           "AED": 3.67, "JPY": 150.0, "AUD": 1.52, "CAD": 1.37, "IDR": 16000.0, "LKR": 300.0, "NPR": 136.0}
+
+
+def convert(amount: float, frm: str, to: str) -> float | None:
+    """A page's price in the plan's currency at a typical rate, or None for a currency we don't know."""
+    frm, to = (frm or "").upper(), (to or "").upper()
+    if frm == to:
+        return amount
+    if frm not in PER_USD or to not in PER_USD:
         return None
-    mid = (band.low + (band.high or band.low)) / 2
-    return mid if not estimate or 0.4 * estimate <= mid <= 2.5 * estimate else None
+    return amount / PER_USD[frm] * PER_USD[to]
+
+
+def band_check(band, currency: str, estimate: float, prefer_low: bool = False) -> float | None:
+    """A price band in the plan's currency (converted at a typical rate when the page used another), kept only
+    when it is 0.4 to 2.5 times our estimate. A budget trip takes the low end of the band, others its middle."""
+    if not band or not band.low:
+        return None
+    low, high = convert(band.low, band.currency, currency), convert(band.high or band.low, band.currency, currency)
+    if low is None or high is None:
+        return None
+    value = low if prefer_low else (low + high) / 2
+    return value if not estimate or 0.4 * estimate <= value <= 2.5 * estimate else None

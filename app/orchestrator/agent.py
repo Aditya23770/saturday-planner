@@ -498,7 +498,8 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     stay_kind = travel.tier(trip_total / max(1, prefs.days), prefs.currency)
     rooms = -(-max(1, prefs.people) // 2)
     night = travel.night_price(stay_kind, prefs.currency, 0, city)
-    seen_night = research.band_check(notes.stay_per_night if notes else None, prefs.currency, night)
+    seen_night = research.band_check(notes.stay_per_night if notes else None, prefs.currency, night,
+                                     prefer_low=stay_kind != "hotel")
     if seen_night:
         night = round(seen_night, -1)
     essentials = 0.0
@@ -649,7 +650,10 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             if seen_night:
                 stay.per_night = night * rooms
                 stay.total = stay.per_night * nights
-                stay.note = "Price per night read from the web pages above; check live rates before you book."
+                band_cur = (notes.stay_per_night.currency or "").upper() if notes and notes.stay_per_night else ""
+                stay.note = ("Price per night read from the web pages above"
+                             + (f", converted from {band_cur} at a typical rate" if band_cur and band_cur != prefs.currency.upper() else "")
+                             + "; check live rates before you book.")
             yield step("stay", "Finding a place to stay near the plan", "done", label, _ms(t0), "getStays")
         plan.journey, plan.stay = journey, stay
         plan.essentials = essentials
