@@ -56,7 +56,7 @@ Follow-up
 "country": the country when they named only a country and no city in it ("Malaysia"), else null; then "city" is null,
 "travel_queries": for a trip_away with a known home city, 0 or 1 web search for fares, written as a person would type it
   ("Bangalore to Kuala Lumpur flight price February"); [] otherwise,
-"status": one short line, under 60 characters, telling the user what you will look for next in plain words ("Looking for calm cafes near Indiranagar"); never mention tools, prompts or JSON.
+"status": one short line, under 60 characters, telling the user what you will look for next in warm, everyday words, the way a friend helping out would say it ("Looking for calm cafes near Indiranagar", "Hunting down good street food in Soho"); never mention tools, prompts, JSON, a planner, a draft, a map or any other behind-the-scenes word.
 
 For edit, give only the fields that change. Use null when the text does not say. Never guess a city or a budget.
 

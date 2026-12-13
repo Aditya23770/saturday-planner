@@ -128,17 +128,17 @@
     const spin = setInterval(() => { if (!heard) { i = (i + 1) % config.loader.length; line.textContent = config.loader[i]; } }, 2200);
     // each line stays up long enough to read, so quick steps don't flicker past
     const show = (text) => {
-      heard = true;
+      heard = true; queued = text;
       const wait = Math.max(0, 900 - (Date.now() - last));
       clearTimeout(timer);
       if (!wait) { line.textContent = text; last = Date.now(); return; }
-      queued = text; timer = setTimeout(() => { line.textContent = queued; last = Date.now(); }, wait);
+      timer = setTimeout(() => { line.textContent = queued; last = Date.now(); }, wait);
     };
-    return { turn, status, trace: anchor, say: show, stop: () => { clearInterval(spin); clearTimeout(timer); status.hidden = true; status.remove(); turn.removeAttribute("aria-busy"); } };
+    return { turn, status, trace: anchor, say: show, last: () => queued || line.textContent, stop: () => { clearInterval(spin); clearTimeout(timer); status.hidden = true; status.remove(); turn.removeAttribute("aria-busy"); } };
   }
 
-  // a running step's label is already written for people ("Checking the weather for Saturday")
-  function step(t, e) { if (e.status === "running" && e.label) t.say(e.label.replace(/ on OpenStreetMap$/, "")); }
+  // a running step shows a warm, everyday line for that kind of work, never the step's own name
+  function step(t, e) { if (e.status === "running") t.say(Logic.friendlyLine(e, t.last())); }
 
   function renderReply(t, e) {
     t.turn.insertBefore(el("p", { class: "say", text: e.text }), t.trace);

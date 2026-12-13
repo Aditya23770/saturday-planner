@@ -77,3 +77,20 @@ test("a tap-only message reads as what was tapped", () => {
   assert.equal(L.sentLine({ text: "hello", moods: ["x"] }), "hello");
   assert.equal(L.sentLine({}), "Plan my day");
 });
+
+test("the loader speaks in everyday words and never names the work behind it", () => {
+  const banned = /planner|draft|map|tool|openstreetmap|validat|json|model|rule/i;
+  for (const lines of Object.values(L.LINES)) for (const l of lines) assert.ok(!banned.test(l), l);
+  const steps = [{ id: "places", tool: "getActivityOptions" }, { id: "tool3", tool: "findNearby" },
+    { id: "check1", tool: "validatePlan" }, { id: "revise2" }, { id: "weeks", tool: "planWeeks" }, { id: "x" }];
+  for (const e of steps) assert.ok(!banned.test(L.friendlyLine(e)), JSON.stringify(e));
+  assert.ok(L.LINES.places.includes(L.friendlyLine({ id: "places", tool: "getActivityOptions" })));
+  assert.ok(L.LINES.wider.includes(L.friendlyLine({ tool: "findNearby" })));
+});
+
+test("the loader never shows the same line twice in a row", () => {
+  for (let i = 0; i < 20; i++) {
+    const a = L.friendlyLine({ tool: "getWeather" }, "", () => i / 20);
+    assert.notEqual(L.friendlyLine({ tool: "getWeather" }, a, () => i / 20), a);
+  }
+});
