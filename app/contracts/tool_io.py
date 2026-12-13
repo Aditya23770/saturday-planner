@@ -70,8 +70,21 @@ def _fares(n: int):
     def f(value: Any) -> Any:
         if not isinstance(value, list):
             return value
-        return [x for x in value if isinstance(x, dict) and isinstance(x.get("url"), str)
-                and isinstance(x.get("low"), (int, float))][:n]
+        out = []
+        for x in value:
+            if not (isinstance(x, dict) and isinstance(x.get("url"), str) and isinstance(x.get("low"), (int, float))):
+                continue
+            mode = str(x.get("mode") or "").lower()
+            for word, name in (("fl", "flight"), ("air", "flight"), ("train", "train"), ("rail", "train"),
+                               ("bus", "bus"), ("coach", "bus"), ("ferry", "ferry"), ("boat", "ferry"),
+                               ("car", "car"), ("cab", "car"), ("taxi", "car"), ("drive", "car")):
+                if word in mode:
+                    mode = name
+                    break
+            else:
+                mode = "other"
+            out.append({**x, "mode": mode})
+        return out[:n]
     return f
 
 
@@ -599,6 +612,23 @@ class RecheckOut(Contract):
 
 # ---------- web research (searchWeb's second step: the model reads the scraped pages) ----------
 
+_CURRENCY_WORDS = {"₹": "INR", "rs": "INR", "rs.": "INR", "inr": "INR", "rupee": "INR", "rupees": "INR",
+                   "$": "USD", "us$": "USD", "usd": "USD", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP",
+                   "rm": "MYR", "myr": "MYR", "฿": "THB", "thb": "THB", "baht": "THB", "s$": "SGD", "sgd": "SGD",
+                   "aed": "AED", "dhs": "AED", "¥": "JPY", "jpy": "JPY"}
+
+
+def _currency(value: Any) -> Any:
+    """Pages write rupees as ₹, Rs or Rs.; the checks compare ISO codes, so turn the common forms into one."""
+    if not isinstance(value, str):
+        return value
+    v = value.strip()
+    return _CURRENCY_WORDS.get(v.lower(), v.upper() if len(v) == 3 and v.isalpha() else v)
+
+
+Currency = Annotated[str, BeforeValidator(_currency), Field(min_length=3, max_length=3)]
+
+
 class ResearchFact(Contract):
     text: Text(220, min_length=3)
     url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
@@ -608,7 +638,7 @@ class ResearchFare(Contract):
     mode: Literal["flight", "train", "bus", "car", "ferry", "other"]
     low: Annotated[float, Field(ge=0)]
     high: Annotated[float, Field(ge=0)] = 0
-    currency: Annotated[str, Field(min_length=3, max_length=3)]
+    currency: Currency
     one_way: bool = True
     url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=600)]
 
@@ -616,7 +646,7 @@ class ResearchFare(Contract):
 class ResearchBand(Contract):
     low: Annotated[float, Field(ge=0)] = 0
     high: Annotated[float, Field(ge=0)] = 0
-    currency: Annotated[str, Field(max_length=3)] = ""
+    currency: Annotated[str, BeforeValidator(_currency), Field(max_length=3)] = ""
     url: Annotated[str, Field(max_length=600)] = ""
 
 
