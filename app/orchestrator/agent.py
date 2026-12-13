@@ -541,6 +541,20 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         seen_daily = research.band_check(notes.daily_spend if notes else None, prefs.currency,
                                          essentials / max(1, prefs.days * prefs.people))
         fixed = (journey.round_trip_total if journey else 0) + stay_guess + essentials
+        if prefs.budget_assumed:   # no budget given: what this trip usually costs, from the fares, rooms and daily
+            # costs found above, with room on top for the things to do
+            daily = seen_daily or essentials / max(1, prefs.days * prefs.people)
+            picked = round(max(fixed + daily * prefs.days * max(1, prefs.people) * 0.6, fixed / 0.7),
+                           -3 if prefs.currency == "INR" else -1)
+            if picked > 0:
+                trip_total = picked
+                who = f" for {prefs.people}" if prefs.people > 1 else ""
+                prefs.assumptions = [a for a in prefs.assumptions
+                                     if not a.startswith("No budget given") and "covers getting there" not in a]
+                prefs.assumptions.append(
+                    f"No budget given, so I picked about {fmt_money(trip_total, prefs.currency)}{who}, what a"
+                    f" mid-range trip like this usually costs: getting there and back, {nights} nights and each"
+                    f" day's spending. Tell me a number and I'll replan.")
         left = trip_total - fixed
         floor = fixed + (seen_daily or essentials / max(1, prefs.days * prefs.people)) * prefs.days * max(1, prefs.people) * 0.5
         if floor > trip_total:

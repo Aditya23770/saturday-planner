@@ -48,3 +48,17 @@ def test_unknown_trip_label_is_dropped_not_broken():
     assert RouterOut.model_validate({"trip": "week"}).trip is None
     assert RouterOut.model_validate({"trip": "Weekend"}).trip == "weekend"
     assert RouterOut.model_validate({"trip": "day_trip"}).trip == "day_trip"
+
+
+def test_unsure_budget_is_read_and_defaults_by_place():
+    from app.contracts import Preferences
+    from app.tools.preferences import BUDGET_UNSURE, default_budget, unsure_of_budget
+    assert unsure_of_budget("weekend in Goa, no idea about the budget")
+    assert unsure_of_budget("not sure how much to spend")
+    assert not unsure_of_budget("Pune saturday under 3000")
+    assert BUDGET_UNSURE
+    home = Preferences(city="Goa", plan_type="trip_away", days=3, people=2, currency="INR")
+    abroad = Preferences(city="Kuala Lumpur", country="Malaysia", plan_type="trip_away", days=3, people=2, currency="INR")
+    assert default_budget(abroad) > default_budget(home) > 0
+    outing = Preferences(city="Bangalore", people=3, currency="INR")
+    assert default_budget(outing) == 6000

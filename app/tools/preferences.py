@@ -17,6 +17,33 @@ from app.core.llm import LLMClient, LLMError
 from app.tools.geo import COUNTRY_HUBS, KNOWN_CITIES, TRAVEL_HUBS, canonical_city, country_hub, country_of
 
 DEFAULT_BUDGET = {"INR": 2000.0, "USD": 80.0, "EUR": 70.0, "GBP": 60.0}
+# A starting guess for a trip away, per person per day, all in (getting there, the nights, the days), from an
+# Indian traveller's view; the web's fares, room prices and daily costs replace it once research comes back.
+TRIP_PER_PERSON_DAY_INR = {"domestic": 6000.0, "abroad": 14000.0}
+BUDGET_UNSURE = "Not sure, you pick"
+UNSURE_BUDGET_RE = re.compile(
+    r"\b(no|not any)\s+(fixed\s+|set\s+|particular\s+)?(idea|clue)\b.{0,40}\b(budget|spend)"
+    r"|\b(not sure|don'?t know|do not know|unsure|no fixed|no set)\b.{0,40}\b(budget|how much|spend)"
+    r"|\bbudget\b.{0,30}\b(not sure|don'?t know|no idea|you decide|you pick|up to you)\b", re.I)
+
+
+def unsure_of_budget(text: str) -> bool:
+    """They said they don't know what to spend (no idea about the budget, budget up to you)."""
+    return bool(UNSURE_BUDGET_RE.search(text or ""))
+
+
+def default_budget(prefs) -> float:
+    """A typical budget when they gave none: a trip away from its distance and the number going, a day out
+    from the usual spend per person in the city's currency."""
+    people = max(1, prefs.people)
+    if prefs.plan_type == "trip_away":
+        abroad = bool(prefs.country) or (prefs.city and KNOWN_CITIES.get(prefs.city, {}).get("currency", "INR") != "INR")
+        per = TRIP_PER_PERSON_DAY_INR["abroad" if abroad else "domestic"]
+        if prefs.currency != "INR":
+            per = DEFAULT_BUDGET.get(prefs.currency, 80.0) * (2.5 if abroad else 1.5)
+        return round(per * people * max(1, prefs.days), -3 if prefs.currency == "INR" else -1)
+    long_stay = prefs.days >= 2 and prefs.trip == "city"
+    return DEFAULT_BUDGET.get(prefs.currency, 2000.0) * people * (prefs.days if long_stay else 1)
 DEFAULT_HOURS = env_float("DEFAULT_HOURS", 4.0)
 
 # Words that mean each interest in a message. A word ending in "$" must end there ("tea$" is not "team").
@@ -863,16 +890,18 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
     if prefs.plan_type == "trip_away" and not leaving_known and "origin" not in asked:
         questions.append(Question(id="origin", text="Which city are you travelling from?",
                                   options=["Bangalore", "Mumbai", "Delhi", "Hyderabad", "Chennai"]))
+    if not prefs.budget and unsure_of_budget(req.text):
+        asked.add("budget")   # they already said they don't know, so don't ask again
     if not prefs.budget and "budget" not in asked:
         cur = "₹" if prefs.currency == "INR" else ""
         if prefs.plan_type == "trip_away":
             taps = ([f"{cur}15000", f"{cur}30000", f"{cur}60000", f"{cur}100000"] if prefs.currency == "INR"
                     else ["500", "1000", "2000", "4000"])
             questions.append(Question(id="budget", text="Roughly how much for the whole trip, travel and stay included?",
-                                      options=taps))
+                                      options=taps + [BUDGET_UNSURE]))
         else:
             questions.append(Question(id="budget", text="Roughly how much do you want to spend?",
-                                      options=[f"{cur}500", f"{cur}1000", f"{cur}2000", f"{cur}5000"]))
+                                      options=[f"{cur}500", f"{cur}1000", f"{cur}2000", f"{cur}5000", BUDGET_UNSURE]))
     if (not time_given and "hours" not in asked and prefs.days == 1
             and prefs.trip not in ("weekend", "day_trip")):
         questions.append(Question(id="hours", text="How much time do you have?",
@@ -890,9 +919,13 @@ def merge(req: PlanRequest, rules: Preferences, model: dict | None, today: date,
         prefs.assumptions.append(f"No day given, so I planned for {prefs.day_label}.")
     long_stay = prefs.days >= 2 and prefs.trip == "city"
     if not prefs.budget:
-        prefs.budget = DEFAULT_BUDGET.get(prefs.currency, 2000.0) * (prefs.days if long_stay else 1)
-        prefs.assumptions.append(f"No budget given, so I planned for about {fmt_money(prefs.budget, prefs.currency)}"
-                                 + (f" across {prefs.days} days." if long_stay else "."))
+        prefs.budget = default_budget(prefs)
+        prefs.budget_assumed = True
+        who = f" for {prefs.people}" if prefs.people > 1 else ""
+        prefs.assumptions.append(f"No budget given, so I picked a typical one{who}: about "
+                                 f"{fmt_money(prefs.budget, prefs.currency)}"
+                                 + (f" across {prefs.days} days." if long_stay else ".")
+                                 + " Tell me a number and I'll replan.")
     if named_country:
         prefs.assumptions.append(f"{named_country} is a country, so I started the trip in {prefs.city}. "
                                  f"Name another city there and I'll plan that instead.")
