@@ -385,8 +385,15 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
             yield ("final", None)
             return
         try:
-            text = await llm.chat_text(messages, max_tokens=max_tokens, temperature=0.4,
-                                       label="plan" if steps == 0 else f"plan_{steps}")
+            text = await asyncio.wait_for(
+                llm.chat_text(messages, max_tokens=max_tokens, temperature=0.4,
+                              label="plan" if steps == 0 else f"plan_{steps}"),
+                timeout=max(3.0, deadline - time.perf_counter()))
+        except asyncio.TimeoutError:
+            yield _step("draft", label, "fallback", "The model took too long. Switching to the rule-based planner.",
+                        _ms(t0), "planner")
+            yield ("final", None)
+            return
         except LLMError as exc:
             yield _step("draft", label, "fallback", f"{exc} Switching to the rule-based planner.", _ms(t0), "planner")
             yield ("final", None)
