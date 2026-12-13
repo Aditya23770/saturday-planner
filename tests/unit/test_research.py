@@ -60,7 +60,7 @@ def test_summary_keeps_only_facts_from_pages_it_was_given():
     assert [f.url for f in out.facts] == ["https://a.test/cost"]
     assert out.stay_per_night is None and out.sources == ["https://a.test/cost"]
     text = research.as_context(out)
-    assert "16000" in text and "https://a.test/cost" in text
+    assert "16,000 INR" in text and "https://a.test/cost" in text
 
 
 def test_fares_from_pages_are_used_only_near_the_estimate():

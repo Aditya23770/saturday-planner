@@ -14,6 +14,7 @@ Tools:
 - searchWeb {"query": "top 10 temples in Varanasi worth visiting"} : a web search for what the map lacks. It costs money, so use it only for a real gap, and only as many times as the context allows. Write the query the way a person would type it, with the city, the kind of place and what makes it right for this user and this place, for example "lesser known temples in Varanasi with real history" for someone who wants quiet and offbeat, or "live music gigs in Goa this Saturday".
 - addPlaces {"names": ["Kashi Vishwanath Temple"], "interest": "spiritual"} : puts places named in the search results on the map so the plan can use them. Leave names out to use the names from the last search.
 - getPlaceSummary {"name": "Assi Ghat"} : what a city or a place is about, from Wikipedia. Free.
+- convertCurrency {"amount": 27, "from": "USD"} : a price in another currency, in the plan's currency at today's exchange rate. Free. searchWeb results and the web research already show converted figures, so use this only for a price that has none. Never convert in your head.
 
 How to work:
 - Start with the Context report. It shows what the user asked for, what each context step returned and what is missing.

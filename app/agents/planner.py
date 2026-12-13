@@ -30,7 +30,7 @@ from app.contracts import (
     schema_text,
 )
 from app.core.llm import BadJSON, LLMClient, LLMError, extract_json
-from app.tools import explore, planning
+from app.tools import explore, fx, planning
 from app.tools.preferences import fmt_money
 
 PROMPT = prompts.load("planner")
@@ -45,6 +45,7 @@ TOOLS = {
     "searchWeb": "Searching the web",
     "addPlaces": "Putting found places on the map",
     "getPlaceSummary": "Reading what the place is about",
+    "convertCurrency": "Converting a price to your currency",
 }
 EXPLORE = {"findNearby", "searchWeb", "addPlaces", "getPlaceSummary"}
 _TOOL = re.compile(r"<tool\s+name\s*=\s*[\"']?([A-Za-z_]+)[\"']?\s*>(.*?)(?:</tool>|$)", re.S)
@@ -139,10 +140,29 @@ class Toolbox:
         out = await explore.search_web(self.kit, query)
         if "error" in out:
             return out["error"]
-        pages = "\n".join(f"- {p['title']}: {p['excerpt']}" for p in out["pages"]) or "- no pages"
+        if any(fx.has_foreign(p["excerpt"]) for p in out["pages"]):
+            await fx.ensure(self.kit.http)   # today's rates, so foreign prices read in rupees too
+        cur = self.prefs.currency or "INR"
+        pages = "\n".join(f"- {p['title']}: {fx.annotate(p['excerpt'], cur)}" for p in out["pages"]) or "- no pages"
         names = ", ".join(out["names"]) or "none found"
         return (f"Searched \"{out['query']}\".\n{pages}\nPlace names in those pages: {names}\n"
                 "Use addPlaces with the names that fit to put them on the map.")
+
+    async def convertCurrency(self, amount=None, **args) -> str:
+        """A price from a page in the plan's currency, at today's rate."""
+        frm = str(args.get("from") or args.get("frm") or args.get("currency") or "").strip()
+        to = str(args.get("to") or self.prefs.currency or "INR").strip()
+        try:
+            value = float(str(amount).replace(",", ""))
+        except (TypeError, ValueError):
+            return 'Give a number and its currency, for example {"amount": 27, "from": "USD"}.'
+        from app.contracts.tool_io import _currency
+        frm, to = _currency(frm), _currency(to)
+        await fx.ensure(self.kit.http if self.kit else None)
+        out = fx.convert(value, frm, to)
+        if out is None:
+            return f"No rate for {frm or 'that currency'}. Leave the price out rather than guess it."
+        return f"{value:g} {frm} = {out.amount:,.0f} {to} ({out.note or 'same currency'})."
 
     async def addPlaces(self, names=None, interest: str = "", **_) -> str:
         rows = names if isinstance(names, list) else ([names] if isinstance(names, str) and names else [])
