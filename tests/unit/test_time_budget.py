@@ -101,3 +101,18 @@ def test_priced_activities_become_places():
          "url": "https://example.com/b", "amount_inr": 1016}])
     out = research.activity_candidates(notes, "INR", set())
     assert len(out) == 1 and "adventure" in out[0].tags and out[0].duration_min == 240
+
+
+
+def test_sim_only_when_leaving_home_country_and_one_person_by_default():
+    from datetime import date
+    from app.contracts.models import PlanRequest
+    from app.tools import preferences as pt
+    today = date(2026, 12, 13)
+    req = PlanRequest(text="plan a Malaysia trip for a week in Feb from Bangalore under 80k")
+    away, _ = pt.merge(req, pt.rule_preferences(req), {"country": "Malaysia", "city": "Kuala Lumpur",
+                                                       "origin": "Bangalore", "days": 7}, today)
+    assert away.abroad and away.people == 1
+    req = PlanRequest(text="plan my 3 days pondicherry trip from Bangalore")
+    home, _ = pt.merge(req, pt.rule_preferences(req), {"city": "Pondicherry", "origin": "Bangalore", "days": 3}, today)
+    assert not home.abroad and home.people == 1

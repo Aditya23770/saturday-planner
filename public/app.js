@@ -260,7 +260,7 @@
       card.append(el("div", { class: "drive journey" },
         el("p", {}, el("strong", { text: `${way[j.mode]} from ${j.origin}, about ${dur(j.minutes)} door to door` }),
           j.from_hub ? ` ${j.from_hub}${j.to_hub ? ` to ${j.to_hub}` : ""}.` : ""),
-        el("p", { class: "drive-costs", text: `About ${money(j.fare_low, cur)} to ${money(j.fare_high, cur)} a person each way, ${money(j.round_trip_total, cur)} there and back for everyone.` }),
+        el("p", { class: "drive-costs", text: (p.people || 1) > 1 ? `About ${money(j.fare_low, cur)} to ${money(j.fare_high, cur)} a person each way, ${money(j.round_trip_total, cur)} there and back for all ${p.people} of you.` : `About ${money(j.fare_low, cur)} to ${money(j.fare_high, cur)} each way, ${money(j.round_trip_total, cur)} there and back.` }),
         j.why && el("p", { class: "hint", text: j.why }),
         others.length ? el("p", { class: "hint", text: `Other ways: ${others.join("; ")}.` }) : null,
         j.note && el("p", { class: "hint", text: j.note })));
@@ -275,7 +275,7 @@
     }
     if (p.essentials) {
       card.append(el("div", { class: "drive essentials" },
-        el("p", { class: "drive-costs", text: `Day-to-day basics (local transport, breakfast, water, a SIM): about ${money(p.essentials, cur)} for the whole trip.` })));
+        el("p", { class: "drive-costs", text: `Day-to-day basics (local transport, breakfast, water${p.abroad ? ", a local SIM" : ""}): about ${money(p.essentials, cur)} for the whole trip.` })));
     }
     card.append(stopList(p, cur, readOnly, e, onChange));
     (p.extra_days || []).forEach((d) => card.append(el("section", { class: "day-two" },
