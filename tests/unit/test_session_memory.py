@@ -285,3 +285,35 @@ def test_a_follow_up_naming_a_day_keeps_the_others():
     kept = {"options": [{"stops": [{"id": "a"}, {"id": "b"}]}, {"stops": [{"id": "d"}, {"id": "e"}]}]}
     assert [i.message.split(";")[0] for i in kept_day_problems(changed, keep, pool)] == ["Day 1 was not part of the change"]
     assert kept_day_problems(kept, keep, pool) == []
+
+
+def test_when_the_planner_fails_on_a_change_the_unnamed_days_stay(settings, world, fake_redis):
+    # the planner can't hand the trip back (here there is no model at all), so the rules rebuild only the day
+    # the change names; the other days keep their places, even ones the planner had found itself last time
+    settings = replace(settings, redis_url=URL)
+    first = _run(PlanRequest(text="3 days in Bangalore, 9000 budget, we like food, walks and books", session_id=A),
+                 settings, world)
+    before = next(e for e in first if e["type"] == "plan")["plan"]
+    days_before = [[s["title"] for s in before["stops"]]] + [[s["title"] for s in d["stops"]] for d in before["extra_days"]]
+    bad = {"title": "x", "summary": "s", "stops": [{"id": "nowhere", "minutes": 60, "why": "?"}], "tradeoffs": [], "backup": ""}
+    fake = FakeLLM(parse={"intent": "edit", "edit": "make day 2 calmer", "city": "Bangalore", "budget": 9000,
+                          "hours": 6, "days": 3}, replies=[bad] * 12)
+    prev = {"stop_ids": [s["candidate_id"] for s in before["stops"]], "stop_names": days_before[0],
+            "days": days_before, "prefs": {"city": "Bangalore", "budget": 9000, "currency": "INR", "days": 3}}
+    later = _run(PlanRequest(text="Make day 2 calmer, keep the other days as they are", session_id=A, previous=prev),
+                 settings, world, fake)
+    assert any(e["type"] == "plan" for e in later), [e for e in later if e["type"] != "step"]
+    after = next(e for e in later if e["type"] == "plan")["plan"]
+    days_after = [[s["title"] for s in after["stops"]]] + [[s["title"] for s in d["stops"]] for d in after["extra_days"]]
+    assert len(days_after) == 3
+    assert days_after[0] == days_before[0] and days_after[2] == days_before[2]
+    assert not set(days_after[1]) & (set(days_after[0]) | set(days_after[2]))   # day 2 never repeats a kept place
+
+
+def test_the_places_a_plan_used_are_kept_for_the_next_turn(settings, world, fake_redis):
+    settings = replace(settings, redis_url=URL)
+    _run(PlanRequest(text="3 days in Bangalore, 9000 budget, we like food, walks and books", session_id=A), settings, world)
+    s = Store(URL, A)
+    trip, last = _go(s.get_json("trip")), _go(s.get_json("places:last"))
+    saved = {r["name"] for r in last}
+    assert all(n in saved for d in trip["days"] for n in d["stops"])

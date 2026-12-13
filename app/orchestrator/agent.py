@@ -324,15 +324,28 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             return await weather.range_forecast(loc["lat"], loc["lon"], stay_days[0], last, http)
         return await weather.saturday_forecast(loc["lat"], loc["lon"], day, http)
 
+    cache_names: dict[str, str] = {}
+
     async def get_places():
         # a follow-up in the same conversation reuses the places already found here (no map search again)
         n = prefs.days if long_stay else 1
         name = f"places:{loc['lat']:.3f},{loc['lon']:.3f}:{n}:" + _digest(
             sorted(prefs.interests), prefs.vegetarian, prefs.currency)
+        cache_names["places"] = name
         hit = await store.get_json(name)
         if hit:
             try:
                 rows = [Candidate.model_validate(c) for c in hit]
+                if follow_up:   # the places the last plan used, including the ones the planner added itself
+                    have = {c.id for c in rows}
+                    for row in await store.get_json("places:last") or []:
+                        try:
+                            c = Candidate.model_validate(row)
+                        except Exception:
+                            continue
+                        if c.id not in have:
+                            rows.append(c)
+                            have.add(c.id)
                 logger.info("session places hit: %d", len(rows))
                 return rows
             except Exception:
@@ -727,10 +740,24 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
                    tool="generateFinalPlan")
 
     by_id = {c.id: c for c in candidates}   # the planner may have added places
+    if store.on and cache_names.get("places") and candidates:
+        # a follow-up must still know the places the planner found itself, or the kept days can't be kept
+        rows = [c.model_dump() for c in candidates if c.source != "general idea"]
+        await store.set_json(cache_names["places"], rows)
+        await store.set_json("places:last", rows)
+    keep = _kept_days(follow_up, trip) if remembered else {}
+    kept_plan = None
+    if plan is None and keep.get(1):   # the planner failed on a change: day 1 stays as it was
+        kept_plan = _kept_plan(keep[1], prefs, candidates, by_id, wx, city)
+        if kept_plan is not None:
+            plan = kept_plan
+            logger.info("day 1: kept as it was while the planner failed")
     if plan is None:
         t0 = time.perf_counter()
         yield step("rules", "Building the plan with rules", "running", tool="generateFinalPlan (rules)")
-        plan = planning.rule_plan(prefs, candidates, wx, city)
+        held = {c.id for n, names in keep.items() if n > 1 for c in _by_names(names, candidates)}
+        plan = planning.rule_plan(prefs, candidates, wx, city, exclude=held) if held else (
+            planning.rule_plan(prefs, candidates, wx, city))
         plan.issues = planning.validate(plan, prefs, by_id, wx)
         errors = [i for i in plan.issues if i.severity == "error"]
         yield step("rules", "Building the plan with rules", "done" if not errors else "failed",
@@ -761,7 +788,9 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
     options = [plan]
     if long_stay:
         plan.extra_days = _more_days(plan, prefs, candidates, by_id, stay_forecasts, stay_days, city, loc,
-                                     model_days=planning.options_of(data)[1:] if plan.composed_by == "model" else [])
+                                     model_days=planning.options_of(data)[1:] if plan.composed_by == "model" else [],
+                                     kept={n: v for n, v in keep.items() if n > 1}
+                                     if plan.composed_by != "model" or kept_plan is not None else None)
         plan.label = (f"{span_days} days in {city}, week by week" if prefs.weeks
                       else f"{1 + len(plan.extra_days)} days in {city}")
         plan.title = f"Day 1: {plan.title}" if plan.title and not plan.title.startswith("Day 1") else plan.title
@@ -901,6 +930,37 @@ def _kept_days(change: str, trip: dict | None) -> dict[int, list[str]]:
     if not named:
         return {}
     return {n: list(d.get("stops") or []) for n, d in enumerate(days, 1) if n not in named and d.get("stops")}
+
+
+def _by_names(names: list[str], candidates: list[Candidate]) -> list[Candidate]:
+    """The places with these names, in order (a kept day is saved by its place names)."""
+    by_title = {}
+    for c in candidates:
+        by_title.setdefault(c.name.strip().lower(), c)
+    return [by_title[n.strip().lower()] for n in names if n.strip().lower() in by_title]
+
+
+_HARD = {"closed", "unknown_place", "duplicate", "not_veg", "not_step_free", "adults_only"}
+
+
+def _kept_plan(names: list[str], prefs: Preferences, candidates: list[Candidate], by_id: dict[str, Candidate],
+               wx: dict, city: str) -> Plan | None:
+    """A day the change didn't name, rebuilt from its places, when the planner couldn't hand it back. None when
+    the places can't be found any more or the day no longer passes the checks."""
+    found = _by_names(names, candidates)
+    if not found or len(found) < max(1, len(names) - 1):
+        logger.info("kept day: only %d of %d places found", len(found), len(names))
+        return None
+    picks = [(c, c.duration_min, "") for c in found]
+    plan = planning.schedule(planning._fit_time(picks, prefs, city), prefs, city)
+    # the person asked to keep this day, so only a hard fault breaks it: a place closed then, gone or repeated,
+    # or something that goes against who they are (vegetarian, step-free, no kids' places)
+    bad = [x for x in planning.validate(plan, prefs, by_id, wx) if x.severity == "error" and x.code in _HARD]
+    if bad:
+        logger.info("kept day: %s", "; ".join(x.message for x in bad[:3]))
+        return None
+    plan.composed_by = "rules"
+    return plan
 
 
 def _digest(*parts) -> str:
@@ -1154,7 +1214,8 @@ async def _trip(prefs: Preferences, route, settings: Settings, http: httpx.Async
 
 
 def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_id: dict[str, Candidate],
-               forecasts: dict, days: list[date], city: str, loc: dict, model_days: list[dict] | None = None) -> list[Plan]:
+               forecasts: dict, days: list[date], city: str, loc: dict, model_days: list[dict] | None = None,
+               kept: dict[int, list[str]] | None = None) -> list[Plan]:
     """Days 2 to N of a longer stay, each with places not used on an earlier day, its own forecast and its own
     sunrise and sunset. The planner's own day plans come first when they pass the checks; the rules fill any
     day left. Stops when the places run out rather than repeating them."""
@@ -1162,6 +1223,8 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
     out: list[Plan] = []
     offset = KNOWN_CITIES.get(city, {}).get("utc_offset")
     model_days = list(model_days or [])
+    # a changed day never takes a place from a later day that is being kept
+    reserved = {c.id for n, names in (kept or {}).items() for c in _by_names(names, candidates)}
     # every day asked for is planned: the model's days first, then the rules (a lighter day where places run thin)
     last = len(days)
     for i, d in enumerate(days[1:last], start=2):
@@ -1169,6 +1232,9 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
         dp.date, dp.day_label = d.isoformat(), d.strftime("%A %-d %b")
         wx = weather.summarise(forecasts.get(d.isoformat()), int(dp.start_time[:2]), dp.hours)
         plan = None
+        if kept and kept.get(i):   # a day the change didn't name stays as it was
+            plan = _kept_plan(kept[i], dp, candidates, by_id, wx, city)
+            logger.info("day %d: %s", i, "kept as it was" if plan is not None else "could not be kept as it was")
         while model_days and plan is None:   # the planner's day, unless it repeats a place or breaks a limit
             opt = model_days.pop(0)
             picks, unknown = planning.picks_from_model(opt, by_id)
@@ -1197,10 +1263,10 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
             plan.summary = plan.summary or _day_summary(plan, dp)
             out.append(plan)
             continue
-        plan = planning.rule_plan(dp, candidates, wx, city, exclude=used)
+        plan = planning.rule_plan(dp, candidates, wx, city, exclude=used | reserved)
         if len(plan.stops) < 2:   # repeat a good meal before giving up on a day
             food_ids = {c.id for c in candidates if c.kind == "food" and c.source != "general idea"}
-            plan = planning.rule_plan(dp, candidates, wx, city, exclude=used - food_ids)
+            plan = planning.rule_plan(dp, candidates, wx, city, exclude=(used | reserved) - food_ids)
         # an interest the earlier days already covered may have nothing new left; that is fine on a later day
         lighter = False
         if _day_broken(plan, dp, by_id, wx):
@@ -1209,7 +1275,7 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
             logger.info("day %d: no full day from the places left, so a lighter day", i)
             rest = dp.model_copy(deep=True)
             rest.hours = max(2.0, round(dp.hours / 2, 1))
-            again = used - {c.id for c in candidates if c.kind == "food" and c.source != "general idea"}
+            again = (used | reserved) - {c.id for c in candidates if c.kind == "food" and c.source != "general idea"}
             for wants in (rest.interests, []):
                 rest.interests = list(wants)
                 plan = _lighten(planning.rule_plan(rest, candidates, wx, city, exclude=again), rest, by_id, city)
