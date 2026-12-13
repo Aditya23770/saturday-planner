@@ -33,10 +33,8 @@ def trip_queries(prefs: Preferences, origin: str, city: str) -> list[str]:
     """One search for a trip away: what getting there, the nights and the days cost. The parser's travel query
     wins when it gave one."""
     asked = [q for q in (prefs.travel_queries or []) if q.strip()]
-    if asked:
-        return asked[:1]
     if prefs.plan_type != "trip_away" or not city:
-        return []
+        return asked[:1]
     when = ""
     if prefs.date:
         try:
@@ -45,7 +43,10 @@ def trip_queries(prefs: Preferences, origin: str, city: str) -> list[str]:
         except ValueError:
             when = ""
     start = f" from {origin}" if origin and origin.lower() != city.lower() else ""
-    return [f"{city} {prefs.days} day trip cost{start}{when} flights hotel per night food per day budget"]
+    getting_there = asked[0] if asked else (f"{origin} to {city} train bus flight fare{when}" if start
+                                            else f"{city} trip cost{when} flights")
+    # two searches: what getting there costs, and what the nights and the days cost there
+    return [getting_there, f"{city} budget hotel guest house price per night and food cost per day{when}"]
 
 
 def clean(markdown: str, limit: int = PAGE_CHARS) -> str:
@@ -138,13 +139,17 @@ def fare_check(out: ResearchOut | None, mode: str, currency: str, estimate_low: 
     if not out:
         return None
     mid = (estimate_low + estimate_high) / 2 or estimate_low
+    seen: list[tuple[float, float, str]] = []
     for f in out.fares:
         if f.mode != mode or f.currency.upper() != currency.upper() or f.low <= 0:
             continue
         low, high = (f.low, f.high or f.low) if f.one_way else (f.low / 2, (f.high or f.low) / 2)
         if mid and 0.4 * mid <= (low + high) / 2 <= 1.6 * mid:
-            return round(low), round(high), f.url
-    return None
+            seen.append((low, high, f.url))
+    if not seen:
+        return None
+    # several pages or several "from" prices for one mode make a range: the cheapest to the dearest seen
+    return round(min(x[0] for x in seen)), round(max(x[1] for x in seen)), seen[0][2]
 
 
 def band_check(band, currency: str, estimate: float) -> float | None:

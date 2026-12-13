@@ -325,8 +325,16 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
         labels["research"] = ("Looking up what the trip really costs", "searchWeb")
 
     async def get_research():
-        return await research.scrape_search(trip_search[0], settings.firecrawl_api_key, http,
-                                            timeout=research.SEARCH_SECONDS)
+        found = await asyncio.gather(*(research.scrape_search(q, settings.firecrawl_api_key, http,
+                                                              timeout=research.SEARCH_SECONDS)
+                                       for q in trip_search[:2]), return_exceptions=True)
+        pages, urls = [], set()
+        for group in found:
+            for pg in group if isinstance(group, list) else []:
+                if pg["url"] not in urls:
+                    urls.add(pg["url"])
+                    pages.append(pg)
+        return pages
 
     for key, (label, tool) in labels.items():
         yield step(key, label, "running", tool=tool)
@@ -503,6 +511,14 @@ async def run(req: PlanRequest, settings: Settings, http: httpx.AsyncClient,
             journey.source = "web search"
             site = re.sub(r"^https?://(www[.])?", "", seen[2]).split("/")[0]
             journey.note = f"Fares checked against {site}; check live prices before you book."
+        for opt in journey.others:   # the other ways get the page's fares too, so the comparison is fair
+            seen_other = research.fare_check(notes, opt.mode, prefs.currency, opt.fare_low, opt.fare_high)
+            if seen_other:
+                opt.fare_low, opt.fare_high = seen_other[0], seen_other[1]
+                if not seen:
+                    site = re.sub(r"^https?://(www[.])?", "", seen_other[2]).split("/")[0]
+                    journey.note = (f"{opt.mode.capitalize()} fares checked against {site}; the {journey.mode} fare is a"
+                                    f" typical one worked out from the distance. Check live prices before you book.")
     if trip_away:   # getting there, the nights and each day's basics come out first; the days share the rest
         stay_guess = night * rooms * nights
         essentials = travel.essentials(prefs.currency, city, prefs.days, prefs.people)
