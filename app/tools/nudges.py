@@ -119,6 +119,17 @@ def build(plan: Plan, prefs: Preferences, candidates: list[Candidate], by_id: di
         if len(out) >= limit:
             return out[:limit]
 
+    # what only the model guessed they'd like ("shopping" for a market city) is offered, never planned in
+    for interest in prefs.inferred:
+        if len(out) >= limit:
+            return out[:limit]
+        c = _best_unused(plan, candidates, interest, None)
+        if c is None or (prefs.avoid_crowds and c.crowded) or c.id in seen:
+            continue
+        seen.add(c.id)
+        out.append({"kind": "suggest", "text": f"Fancy some {interest}? {c.name} is close by.",
+                    "ask": f"Add {c.name} for {interest}"})
+
     journey = plan.journey
     if journey and journey.others and not prefs.travel_mode:   # the cheaper way we passed over for speed
         cheap = min(journey.others, key=lambda o: o.fare_high)
