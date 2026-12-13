@@ -10,7 +10,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from app.schemas import Preferences
+from app.contracts import Preferences
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "moods.json"
 
@@ -71,7 +71,7 @@ def apply(prefs: Preferences, ids: list[str]) -> None:
         if not mood:
             continue
         for interest in mood.get("interests", []):
-            if interest not in prefs.interests and len(prefs.interests) < 6:
+            if interest not in prefs.interests and len(prefs.interests) < 8:
                 prefs.interests.append(interest)
         if mood.get("energy") and prefs.energy == "medium":
             prefs.energy = mood["energy"]

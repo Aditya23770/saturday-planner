@@ -10,8 +10,10 @@
 
   const dur = (m) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? " " + (m % 60) + "m" : ""}` : `${m}m`);
 
-  // Total for an option: the stops, plus the drive and the stay for a trip, plus every further day.
+  // Total for an option: the stops, plus the drive and the stay for a trip, getting there and the stay for a
+  // trip away, plus every further day.
   const totalOf = (p) => (p.total_cost || 0) + (p.trip ? (p.trip.travel_cost || 0) + (p.trip.stay_cost || 0) : 0)
+    + (p.journey ? p.journey.round_trip_total || 0 : 0) + (p.stay ? p.stay.total || 0 : 0)
     + (p.extra_days || []).reduce((a, d) => a + (d.total_cost || 0), 0);
 
   // Mood chips: a tap picks, a second tap clears, and past the cap the pick is refused, not swapped.

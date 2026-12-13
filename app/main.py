@@ -1,8 +1,8 @@
 """HTTP layer: one streaming endpoint for plans, a health check, and the page itself."""
 
 import json
-import os
 import logging
+import os
 import random
 import time
 from collections import defaultdict, deque
@@ -15,11 +15,18 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from app import agent, ratelimit
-from app.contracts import PageConfig, RecheckRequest, RescheduleRequest, check_event
-from app.config import load_settings
-from app.llm import LLMClient
-from app.schemas import PlanRequest, Preferences
+from app.contracts import (
+    PageConfig,
+    PlanRequest,
+    Preferences,
+    RecheckRequest,
+    RescheduleRequest,
+    check_event,
+)
+from app.core import ratelimit
+from app.core.config import load_settings
+from app.core.llm import LLMClient
+from app.orchestrator import agent
 from app.tools import planning, recheck
 
 logger = logging.getLogger(__name__)
@@ -65,6 +72,8 @@ def _limited(ip: str, per_minute: int) -> bool:
 async def health() -> dict:
     settings = load_settings()
     return {"ok": True, "app": settings.app_name, "model_configured": settings.llm_ready, "model": settings.llm_model or None,
+            "models": settings.layer_models if settings.llm_ready else None,
+            "tool_caps": settings.layer_tool_caps,
             "event_search": "firecrawl" if settings.firecrawl_api_key else
             "tavily" if settings.search_api_key else "keyless"}
 
@@ -108,6 +117,25 @@ async def diag(request: Request) -> dict:
                                                        settings.firecrawl_api_key, settings.search_api_key, http,
                                                        settings.events_timeout_s))
     return out
+
+
+@app.get("/api/bench")
+async def bench(request: Request) -> dict:
+    """Model benchmark on the golden set: one layer, one model, some cases. Off unless BENCH_TOKEN is set, and
+    then only for a request that carries that token. Turned off again after a benchmark run."""
+    import hmac
+    token = os.getenv("BENCH_TOKEN", "")
+    given = request.query_params.get("token", "")
+    if not token or not hmac.compare_digest(token, given):
+        raise HTTPException(status_code=404)
+    from app import bench as bench_tool
+    settings = load_settings()
+    layer, model = request.query_params.get("layer", ""), request.query_params.get("model", "").strip()
+    if layer not in bench_tool.LAYERS or not model or not settings.llm_api_key:
+        return {"error": "Give layer (preferences, planner or writer) and model."}
+    ids = [i for i in request.query_params.get("cases", "").split(",") if i] or None
+    trace = request.query_params.get("trace") == "1"
+    return await bench_tool.run(settings, layer, model, ids, trace=trace)
 
 
 async def _over_limit(request: Request) -> JSONResponse | None:
@@ -165,7 +193,7 @@ async def plan(req: PlanRequest, request: Request):
     async def stream():
         http = httpx.AsyncClient(follow_redirects=True)
         llm = LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_api_key,
-                        settings.llm_timeout) if settings.llm_ready else None
+                        settings.llm_timeout, models=settings.layer_models, retries=settings.layer_retries) if settings.llm_ready else None
         try:
             async for event in agent.run(req, settings, http, llm, _examples()):
                 try:

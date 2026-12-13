@@ -23,6 +23,7 @@ test("an option's total adds the drive, the stay and every further day", () => {
   assert.equal(L.totalOf({ total_cost: 1000, trip: { travel_cost: 600, stay_cost: 2500 } }), 4100);
   assert.equal(L.totalOf({ total_cost: 1000, extra_days: [{ total_cost: 700 }, { total_cost: 300 }] }), 2000);
   assert.equal(L.totalOf({ total_cost: 1000, trip: { travel_cost: 600 } }), 1600);   // missing stay cost is 0, not NaN
+  assert.equal(L.totalOf({ total_cost: 1000, journey: { round_trip_total: 9000 }, stay: { total: 5000 } }), 15000);
 });
 
 test("mood chips: a tap picks, a second tap clears, a fourth pick is refused", () => {

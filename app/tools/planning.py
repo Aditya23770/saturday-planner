@@ -10,12 +10,12 @@ import math
 import re
 from datetime import date
 
-from app.contracts import ComposeOut
-from app.llm import LLMClient
-from app.schemas import Candidate, Issue, Plan, Preferences, Stop
+from app import prompts
+from app.contracts import Candidate, ComposeOut, Issue, Plan, Preferences, Stop
+from app.core.llm import LLMClient
 from app.tools import hours as opening
-from app.tools.places import ADULTS_ONLY
 from app.tools.geo import haversine_km, leg, map_link
+from app.tools.places import ADULTS_ONLY, MIN_MINUTES
 from app.tools.preferences import fmt_money
 
 INTEREST_CATEGORIES = {
@@ -30,6 +30,12 @@ INTEREST_CATEGORIES = {
     "games": {"board_games", "arcade"},
     "history": {"heritage", "museum"},
     "shopping": {"market", "mall"},
+    "spiritual": {"worship", "ghat"},
+    "beach": {"beach"},
+    "views": {"viewpoint", "peak"},
+    "nightlife": {"pub", "live_music_bar"},
+    "wellness": {"spa"},
+    "adventure": {"adventure", "peak", "water_park"},
 }
 MIN_STOP = 25
 RIDE_SEATS = 3  # people who share one ride
@@ -117,6 +123,16 @@ def covers(c: Candidate, interest: str) -> bool:
     return c.category in interest_categories(interest) or interest in [t.lower() for t in c.tags]
 
 
+def serves_must(c: Candidate, prefs: Preferences) -> bool:
+    """True when the stop is what a must-have ("a movie", "an aarti") asked for: budget trims keep it."""
+    from app.orchestrator.report import MUST_CHECK
+    for must in prefs.must_include:
+        interest, cats = MUST_CHECK.get(must, ("", None))
+        if interest and (c.category in cats if cats else covers(c, interest)):
+            return True
+    return False
+
+
 def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], weather: dict) -> list[Issue]:
     issues: list[Issue] = []
     wd = weekday(prefs)
@@ -125,7 +141,10 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
         issues.append(Issue(code=code, severity=severity, message=message))
 
     if len(plan.stops) < 2 and prefs.hours >= 2:
-        add("too_few", "error", "The plan has fewer than 2 stops for a multi-hour outing.")
+        only = candidates.get(plan.stops[0].candidate_id) if plan.stops else None
+        show = only is not None and serves_must(only, prefs) and only.duration_min >= 120
+        # a film night that is only the film is thin, not wrong
+        add("too_few", "warning" if show else "error", "The plan has fewer than 2 stops for a multi-hour outing.")
     ids = [s.candidate_id for s in plan.stops]
     if len(ids) != len(set(ids)):
         add("duplicate", "error", "The same place appears twice.")
@@ -168,12 +187,19 @@ def validate(plan: Plan, prefs: Preferences, candidates: dict[str, Candidate], w
     used = [candidates[s.candidate_id] for s in plan.stops if s.candidate_id in candidates]
     people = max(1, prefs.people)
     affordable = [c for c in candidates.values() if c.cost_pp * people <= budget / 2]
+    from app.orchestrator.report import MUST_CHECK
+    # money a swap could free: what the plan has left plus the stops no must-have depends on
+    room = max(0.0, budget - plan.total_cost) + sum(c.cost_pp * people for c in used if not serves_must(c, prefs))
     for interest in prefs.interests:
         cats = interest_categories(interest)
-        if (cats and any(covers(c, interest) for c in affordable) and not any(covers(c, interest) for c in used)
-                and prefs.hours >= 3):
-            add("missing_interest", "error", f"You asked for {interest}, and there are options for it nearby, "
-                                             f"but no stop covers it.")
+        must = any(MUST_CHECK.get(m, ("",))[0] == interest for m in prefs.must_include)
+        pool_ok = [c for c in candidates.values() if c.cost_pp * people <= budget] if must else affordable
+        options = [c for c in pool_ok if covers(c, interest)]
+        if cats and options and not any(covers(c, interest) for c in used) and prefs.hours >= 3:
+            fits = min(c.cost_pp for c in options) * people <= room
+            add("missing_interest", "error" if fits and interest not in prefs.inferred else "warning",
+                f"You asked for {interest}, and there are options for it nearby, but no stop covers it."
+                + ("" if fits else " Adding one would go over the budget."))
     food_stops = sum(1 for s in plan.stops if s.kind == "food")
     if len(plan.stops) >= 3 and food_stops > (len(plan.stops) + 1) // 2 and set(prefs.interests) - {"food"}:
         add("food_heavy", "error", f"{food_stops} of {len(plan.stops)} stops are places to eat; "
@@ -271,11 +297,16 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
         prev = best
     # every interest the area can serve gets a stop: swap the weakest activity for the best match
     if prefs.hours >= 3:
-        for interest in prefs.interests:
+        from app.orchestrator.report import MUST_CHECK
+        asked = {MUST_CHECK[m][0] for m in prefs.must_include if m in MUST_CHECK}
+        # what they named as a must comes first, and may take most of the budget ("a movie" for three on 1500)
+        for interest in sorted(prefs.interests, key=lambda i: i not in asked):
             taken = {c.id for c, _, _ in picks}
             if not interest_categories(interest) or any(covers(c, interest) for c, _, _ in picks):
                 continue
-            fits = [c for c in pool if covers(c, interest) and c.id not in taken and c.cost_pp * people <= prefs.budget / 2]
+            cap = prefs.budget * (1.0 if interest in asked else 0.5)
+            fits = [c for c in pool if covers(c, interest) and c.id not in taken and c.cost_pp * people <= cap
+                    and (interest not in asked or serves_must(c, prefs))]
             def sole(k: int) -> bool:   # stop k is the only one serving some other interest
                 c = picks[k][0]
                 return any(covers(c, i) and not any(covers(o, i) for j, (o, _, _) in enumerate(picks) if j != k)
@@ -289,18 +320,37 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
     picks = _fit_time(picks, prefs, city)
     plan = schedule(picks, prefs, city)
     while plan.total_cost > prefs.budget and picks:
-        priciest = max(range(len(picks)), key=lambda k: picks[k][0].cost_pp)
         taken = {c.id for c, _, _ in picks}
-        cheaper = [c for c in pool if c.id not in taken and c.cost_pp < picks[priciest][0].cost_pp]
-        if cheaper:   # swap the priciest stop for the cheapest one left before giving up a stop
-            lost = [i for i in prefs.interests if covers(picks[priciest][0], i)]
-            alt = min(cheaper, key=lambda c: (-sum(covers(c, i) for i in lost), c.cost_pp,
-                                              -_score(c, prefs, None, weather, 0, city)))
-            picks[priciest] = (alt, alt.duration_min, _why(alt, prefs, 0))
-        elif len(picks) > 1:
-            picks.pop(priciest)
-        else:
-            break
+        swapped = False
+        # cheapen the priciest stop first; a must-have stop ("a movie") only swaps for another place that serves it
+        for k in sorted(range(len(picks)), key=lambda j: -picks[j][0].cost_pp):
+            cur = picks[k][0]
+            must = serves_must(cur, prefs)
+            cheaper = [c for c in pool if c.id not in taken and c.cost_pp < cur.cost_pp
+                       and (not must or serves_must(c, prefs))]
+            if cheaper:
+                lost = [i for i in prefs.interests if covers(cur, i)]
+                alt = min(cheaper, key=lambda c: (-sum(covers(c, i) for i in lost), c.cost_pp,
+                                                  -_score(c, prefs, None, weather, 0, city)))
+                picks[k] = (alt, alt.duration_min, _why(alt, prefs, 0))
+                swapped = True
+                break
+        if not swapped:
+            free = [k for k in range(len(picks)) if not serves_must(picks[k][0], prefs)]
+            if len(picks) > 2 and free:
+                picks.pop(max(free, key=lambda k: picks[k][0].cost_pp))
+            elif len(picks) > 1 and any(picks[k][0].cost_pp > 0 for k in free):   # keep the must-have alone
+                picks.pop(max(free, key=lambda k: picks[k][0].cost_pp))
+            elif len(picks) > 1:   # nothing left to trim but must-haves: budget wins
+                priciest = max(range(len(picks)), key=lambda k: picks[k][0].cost_pp)
+                cheaper = [c for c in pool if c.id not in taken and c.cost_pp < picks[priciest][0].cost_pp]
+                if cheaper:
+                    alt = min(cheaper, key=lambda c: (c.cost_pp, -_score(c, prefs, None, weather, 0, city)))
+                    picks[priciest] = (alt, alt.duration_min, _why(alt, prefs, 0))
+                else:
+                    picks.pop(priciest)
+            else:
+                break
         picks = _fit_time(picks, prefs, city)
         plan = schedule(picks, prefs, city)
     shut = {s.candidate_id for s in plan.stops
@@ -314,8 +364,13 @@ def rule_plan(prefs: Preferences, candidates: list[Candidate], weather: dict, ci
     return plan
 
 
+def _floor(c: Candidate) -> int:
+    return max(MIN_STOP, MIN_MINUTES.get(c.category, 0))
+
+
 def _fit_time(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city: str) -> list[tuple[Candidate, int, str]]:
-    """Shrink stays, then drop the last stop, until the plan fits the time available."""
+    """Shrink stays (never a show below its running time), then drop a stop, until the plan fits the time.
+    A show is the last thing dropped: a film night without the film is not the plan they asked for."""
     limit = int(prefs.hours * 60)
     picks = list(picks)
     while picks:
@@ -323,13 +378,15 @@ def _fit_time(picks: list[tuple[Candidate, int, str]], prefs: Preferences, city:
         over = plan.total_minutes - limit
         if over <= 0:
             return picks
-        flexible = sum(max(0, m - MIN_STOP) for _, m, _ in picks)
+        flexible = sum(max(0, m - _floor(c)) for c, m, _ in picks)
         if flexible >= over:
             ratio = over / flexible
-            picks = [(c, max(MIN_STOP, math.floor(m - (m - MIN_STOP) * ratio)), w) for c, m, w in picks]
+            picks = [(c, max(_floor(c), math.floor(m - (m - _floor(c)) * ratio)), w) for c, m, w in picks]
             if schedule(picks, prefs, city).total_minutes < plan.total_minutes:
                 continue
-        picks = picks[:-1]
+        shows = [i for i, (c, _, _) in enumerate(picks) if c.category in MIN_MINUTES]
+        drop = next((i for i in range(len(picks) - 1, -1, -1) if i not in shows), len(picks) - 1)
+        picks = picks[:drop] + picks[drop + 1:]
     return picks
 
 
@@ -351,26 +408,7 @@ def backup_text(plan: Plan, prefs: Preferences, candidates: list[Candidate], wea
 
 # ---------- model writer ----------
 
-COMPOSE_TASK = """Plan {n} realistic outing(s) for the user, using ONLY places from the list you are given.
-Each place line is: id | name | kind | category | area | cost per person | usual minutes | indoor/outdoor | notes.
-Rules:
-- Pick 2 to 5 stops by id, in the order they should happen. Use only ids from the list.
-- Choose minutes for each stop (25 to 180). The app adds travel time and works out all costs and times.
-- Respect the budget, time, diet, energy, crowd and access needs. Tired means fewer, calmer stops.
-- Fit the occasion: a date wants a calm, nice spot; family wants easy and seated; a visitor wants local character.
-- Keep outdoor stops out of rainy hours. Group stops that are close to each other.
-- With children coming, choose places that suit them and never a bar. For step-free needs, prefer places marked step-free.
-- When a place's notes give its hours that day, only visit it while it is open, and skip it if closed that day.
-- An "event" is a lead found on the web for that day: use at most one, only if it clearly fits.
-- If "change" is given, keep the plan on screen and change only what it asks, then explain the change in "summary" in one or two short sentences.
-- Write to the user as "you". For each stop, "why" is one or two plain sentences on why it fits you. No prices or times.
-- "tradeoffs": 2 or 3 short sentences on what you chose over what, and why.
-- "backup": one sentence with a plan B if it rains or a place is full, naming a place from the list.
-- Every option must respect every limit on its own. Option 1 is the best fit. Make any others clearly different
-  (another area, a cheaper shape, indoors versus outdoors, a slower pace) and do not reuse option 1's main stop.
-- "label" names the option's shape in 2 to 4 plain words ("Slow and green", "Museum and a long lunch").
-Return only JSON: {{"options": [{{"label": str, "title": str, "summary": str,
-"stops": [{{"id": str, "minutes": int, "why": str}}], "tradeoffs": [str], "backup": str}}]}}"""
+COMPOSE_TASK = prompts.load("compose")
 
 REVISE_PREFIX = "Fix option 1 and return the full JSON again, every option included.\n"
 
@@ -445,7 +483,8 @@ def picks_from_model(data: dict, by_id: dict[str, Candidate]) -> tuple[list[tupl
             minutes = int(row.get("minutes") or c.duration_min)
         except (TypeError, ValueError):
             minutes = c.duration_min
-        picks.append((c, max(MIN_STOP, min(minutes, 180)), _clean(str(row.get("why", "")))))
+        floor = max(MIN_STOP, MIN_MINUTES.get(c.category, 0))   # a film is never squeezed into an hour
+        picks.append((c, max(floor, min(minutes, 180)), _clean(str(row.get("why", "")))))
     return picks, unknown
 
 

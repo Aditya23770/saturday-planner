@@ -10,7 +10,7 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-from app.schemas import Candidate, Preferences, TripInfo
+from app.contracts import Candidate, Preferences, TripInfo
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "getaways.json"
 # a round trip by cab or own car, per km of one-way distance, and rooms for two people
@@ -22,6 +22,7 @@ WEEKEND_MAX_H = 7.5
 @lru_cache(maxsize=1)
 def _load() -> dict[str, list[dict]]:
     from pydantic import ValidationError
+
     from app.contracts import GetawayIn
     try:
         raw = json.loads(DATA.read_text(encoding="utf-8"))

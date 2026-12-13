@@ -1,23 +1,379 @@
 {
  "_about": "Saunter's internal moods: what kind of day someone is after. Each mood maps to the interests the planner searches for, how energetic the day should be, and the getaway kinds that suit it. The router picks up to 3 by id; the page shows them as chips.",
  "moods": [
-  {"id": "sunrise_views", "label": "Sunrise and views", "description": "Early starts for sunrise points, hilltops and viewpoints, timed for the best light.", "interests": ["walks"], "best_time": "sunrise", "getaway_kinds": ["hills", "beach"], "words": ["sunrise", "sunset", "view", "viewpoint", "hilltop", "golden hour"]},
-  {"id": "slow_reset", "label": "Slow and quiet", "description": "An unhurried day with room to breathe: gardens, quiet cafes, few crowds.", "interests": ["walks", "food"], "energy": "low", "quiet": true, "getaway_kinds": ["hills", "nature"], "words": ["unwind", "recharge", "reset", "calm", "peaceful", "burnt out", "burned out", "stressed", "slow"]},
-  {"id": "nature_escape", "label": "Out in nature", "description": "Parks, lakes, hills and trails, away from traffic.", "interests": ["walks"], "getaway_kinds": ["hills", "nature", "wildlife"], "words": ["nature", "greenery", "trees", "hills", "forest", "trail", "waterfall"]},
-  {"id": "food_trail", "label": "Food trail", "description": "Famous local eats, markets and cafes, one good bite after another.", "interests": ["food", "shopping"], "getaway_kinds": ["heritage"], "words": ["foodie", "food trail", "street food", "eat my way", "famous food"]},
-  {"id": "culture_history", "label": "Culture and history", "description": "Museums, old quarters, forts and palaces, with the stories behind them.", "interests": ["history", "art"], "getaway_kinds": ["heritage"], "words": ["culture", "history", "heritage", "old city", "palace", "fort"]},
-  {"id": "art_creative", "label": "Art and making", "description": "Galleries, studios and creative spaces to look and make.", "interests": ["art"], "words": ["art", "creative", "gallery", "studio", "workshop", "pottery"]},
-  {"id": "live_music", "label": "Live music and shows", "description": "Gigs, plays and comedy, built around the show.", "interests": ["music", "theatre", "comedy"], "energy": "high", "best_time": "evening", "words": ["gig", "concert", "live music", "stand-up", "comedy show", "play"]},
-  {"id": "lively_night", "label": "Lively night out", "description": "Music, good food and a buzz that runs late.", "interests": ["music", "food"], "energy": "high", "best_time": "night", "words": ["party", "night out", "drinks", "pub", "club", "lively"]},
-  {"id": "adventure", "label": "Active and adventurous", "description": "Treks, climbs and getting out of breath, with a proper meal after.", "interests": ["walks"], "energy": "high", "getaway_kinds": ["hills", "wildlife"], "words": ["trek", "hike", "adventure", "climb", "kayak", "cycling", "active"]},
-  {"id": "beach_coast", "label": "Beach and sea", "description": "Sand, sea air and sunsets by the water.", "interests": ["walks", "food"], "best_time": "sunset", "getaway_kinds": ["beach"], "words": ["beach", "sea", "coast", "ocean", "seaside"]},
-  {"id": "date_day", "label": "Date day", "description": "Somewhere lovely to talk, a scenic moment and a good dinner.", "interests": ["food", "walks"], "best_time": "sunset", "occasion": "date", "words": ["date", "romantic", "anniversary", "partner", "girlfriend", "boyfriend", "wife", "husband"]},
-  {"id": "with_kids", "label": "With kids", "description": "Easy, safe fun for children, with breaks and food close by.", "interests": ["kids", "food"], "kids": true, "words": ["kids", "children", "toddler", "family day"]},
-  {"id": "friends_fun", "label": "Fun with friends", "description": "Games, food and something to laugh about together.", "interests": ["games", "food", "music"], "energy": "high", "occasion": "friends", "words": ["friends", "gang", "group outing", "squad"]},
-  {"id": "markets_shopping", "label": "Markets and shopping", "description": "Street markets, craft shops and finds to bring home.", "interests": ["shopping", "food"], "words": ["shopping", "market", "flea", "thrift", "souvenir", "crafts"]},
-  {"id": "temples_reflection", "label": "Temples and reflection", "description": "Temples, ghats and quiet places to sit with your thoughts.", "interests": ["history", "walks"], "quiet": true, "getaway_kinds": ["heritage"], "words": ["temple", "spiritual", "meditate", "meditation", "aarti", "monastery", "pray"]},
-  {"id": "wildlife_birds", "label": "Wildlife and birds", "description": "Safaris, bird sanctuaries and early mornings when animals are out.", "interests": ["walks"], "best_time": "morning", "getaway_kinds": ["wildlife", "nature"], "words": ["wildlife", "safari", "birds", "birding", "animals", "jungle"]},
-  {"id": "rain_or_shine", "label": "Indoors, rain or shine", "description": "Museums, cinemas, bookshops and long lunches under a roof.", "interests": ["art", "books", "movies", "food"], "indoor": true, "words": ["indoor", "rainy", "raining", "inside", "air conditioned"]},
-  {"id": "books_coffee", "label": "Books and coffee", "description": "Bookshops, libraries and cafes to read in.", "interests": ["books", "food"], "energy": "low", "words": ["books", "reading", "bookshop", "library", "coffee"]}
+  {
+   "id": "sunrise_views",
+   "label": "Sunrise and views",
+   "description": "Early starts for sunrise points, hilltops and viewpoints, timed for the best light.",
+   "interests": [
+    "views",
+    "walks"
+   ],
+   "best_time": "sunrise",
+   "getaway_kinds": [
+    "hills",
+    "beach"
+   ],
+   "words": [
+    "sunrise",
+    "view",
+    "viewpoint",
+    "hilltop",
+    "first light",
+    "dawn"
+   ]
+  },
+  {
+   "id": "slow_reset",
+   "label": "Slow and quiet",
+   "description": "An unhurried day with room to breathe: gardens, quiet cafes, few crowds.",
+   "interests": [
+    "walks",
+    "food",
+    "wellness"
+   ],
+   "energy": "low",
+   "quiet": true,
+   "getaway_kinds": [
+    "hills",
+    "nature"
+   ],
+   "words": [
+    "unwind",
+    "recharge",
+    "reset",
+    "calm",
+    "peaceful",
+    "burnt out",
+    "burned out",
+    "stressed",
+    "slow"
+   ]
+  },
+  {
+   "id": "nature_escape",
+   "label": "Out in nature",
+   "description": "Parks, lakes, hills and trails, away from traffic.",
+   "interests": [
+    "walks"
+   ],
+   "getaway_kinds": [
+    "hills",
+    "nature",
+    "wildlife"
+   ],
+   "words": [
+    "nature",
+    "greenery",
+    "trees",
+    "hills",
+    "forest",
+    "trail",
+    "waterfall"
+   ]
+  },
+  {
+   "id": "food_trail",
+   "label": "Food trail",
+   "description": "Famous local eats, markets and cafes, one good bite after another.",
+   "interests": [
+    "food",
+    "shopping"
+   ],
+   "getaway_kinds": [
+    "heritage"
+   ],
+   "words": [
+    "foodie",
+    "food trail",
+    "street food",
+    "eat my way",
+    "famous food"
+   ]
+  },
+  {
+   "id": "culture_history",
+   "label": "Culture and history",
+   "description": "Museums, old quarters, forts and palaces, with the stories behind them.",
+   "interests": [
+    "history",
+    "art"
+   ],
+   "getaway_kinds": [
+    "heritage"
+   ],
+   "words": [
+    "culture",
+    "history",
+    "heritage",
+    "old city",
+    "palace",
+    "fort"
+   ]
+  },
+  {
+   "id": "art_creative",
+   "label": "Art and making",
+   "description": "Galleries, studios and creative spaces to look and make.",
+   "interests": [
+    "art"
+   ],
+   "words": [
+    "art",
+    "creative",
+    "gallery",
+    "studio",
+    "workshop",
+    "pottery"
+   ]
+  },
+  {
+   "id": "live_music",
+   "label": "Live music and shows",
+   "description": "Gigs, plays and comedy, built around the show.",
+   "interests": [
+    "music",
+    "theatre",
+    "comedy"
+   ],
+   "energy": "high",
+   "best_time": "evening",
+   "words": [
+    "gig",
+    "concert",
+    "live music",
+    "stand-up",
+    "comedy show",
+    "play",
+    "show",
+    "shows",
+    "live show"
+   ]
+  },
+  {
+   "id": "lively_night",
+   "label": "Lively night out",
+   "description": "Music, good food and a buzz that runs late.",
+   "interests": [
+    "nightlife",
+    "music",
+    "food"
+   ],
+   "energy": "high",
+   "best_time": "night",
+   "words": [
+    "party",
+    "night out",
+    "drinks",
+    "pub",
+    "club",
+    "lively"
+   ]
+  },
+  {
+   "id": "adventure",
+   "label": "Active and adventurous",
+   "description": "Treks, climbs and getting out of breath, with a proper meal after.",
+   "interests": [
+    "adventure",
+    "walks",
+    "views"
+   ],
+   "energy": "high",
+   "getaway_kinds": [
+    "hills",
+    "wildlife"
+   ],
+   "words": [
+    "trek",
+    "hike",
+    "adventure",
+    "climb",
+    "kayak",
+    "cycling",
+    "active"
+   ]
+  },
+  {
+   "id": "beach_coast",
+   "label": "Beach and sea",
+   "description": "Sand, sea air and sunsets by the water.",
+   "interests": [
+    "beach",
+    "food",
+    "views"
+   ],
+   "best_time": "sunset",
+   "getaway_kinds": [
+    "beach"
+   ],
+   "words": [
+    "beach",
+    "sea",
+    "coast",
+    "ocean",
+    "seaside"
+   ]
+  },
+  {
+   "id": "date_day",
+   "label": "Date day",
+   "description": "Somewhere lovely to talk, a scenic moment and a good dinner.",
+   "interests": [
+    "food",
+    "walks"
+   ],
+   "best_time": "sunset",
+   "occasion": "date",
+   "words": [
+    "date",
+    "romantic",
+    "anniversary",
+    "partner",
+    "girlfriend",
+    "boyfriend",
+    "wife",
+    "husband"
+   ]
+  },
+  {
+   "id": "with_kids",
+   "label": "With kids",
+   "description": "Easy, safe fun for children, with breaks and food close by.",
+   "interests": [
+    "kids",
+    "food"
+   ],
+   "kids": true,
+   "words": [
+    "kids",
+    "children",
+    "toddler",
+    "family day"
+   ]
+  },
+  {
+   "id": "friends_fun",
+   "label": "Fun with friends",
+   "description": "Games, food and something to laugh about together.",
+   "interests": [
+    "games",
+    "food",
+    "music"
+   ],
+   "energy": "high",
+   "occasion": "friends",
+   "words": [
+    "friends",
+    "gang",
+    "group outing",
+    "squad"
+   ]
+  },
+  {
+   "id": "markets_shopping",
+   "label": "Markets and shopping",
+   "description": "Street markets, craft shops and finds to bring home.",
+   "interests": [
+    "shopping",
+    "food"
+   ],
+   "words": [
+    "shopping",
+    "market",
+    "flea",
+    "thrift",
+    "souvenir",
+    "crafts"
+   ]
+  },
+  {
+   "id": "temples_reflection",
+   "label": "Temples and reflection",
+   "description": "Temples, ghats and quiet places to sit with your thoughts.",
+   "interests": [
+    "spiritual",
+    "history",
+    "walks"
+   ],
+   "quiet": true,
+   "getaway_kinds": [
+    "heritage"
+   ],
+   "words": [
+    "aarti",
+    "church",
+    "dargah",
+    "ghat",
+    "ghats",
+    "gurudwara",
+    "mandir",
+    "meditate",
+    "meditation",
+    "monastery",
+    "mosque",
+    "pilgrimage",
+    "pray",
+    "spiritual",
+    "temple"
+   ]
+  },
+  {
+   "id": "wildlife_birds",
+   "label": "Wildlife and birds",
+   "description": "Safaris, bird sanctuaries and early mornings when animals are out.",
+   "interests": [
+    "walks"
+   ],
+   "best_time": "morning",
+   "getaway_kinds": [
+    "wildlife",
+    "nature"
+   ],
+   "words": [
+    "wildlife",
+    "safari",
+    "birds",
+    "birding",
+    "animals",
+    "jungle"
+   ]
+  },
+  {
+   "id": "rain_or_shine",
+   "label": "Indoors, rain or shine",
+   "description": "Museums, cinemas, bookshops and long lunches under a roof.",
+   "interests": [
+    "art",
+    "books",
+    "movies",
+    "food"
+   ],
+   "indoor": true,
+   "words": [
+    "indoor",
+    "rainy",
+    "raining",
+    "inside",
+    "air conditioned"
+   ]
+  },
+  {
+   "id": "books_coffee",
+   "label": "Books and coffee",
+   "description": "Bookshops, libraries and cafes to read in.",
+   "interests": [
+    "books",
+    "food"
+   ],
+   "energy": "low",
+   "words": [
+    "books",
+    "reading",
+    "bookshop",
+    "library",
+    "coffee"
+   ]
+  }
  ]
 }

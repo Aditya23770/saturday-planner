@@ -10,21 +10,30 @@ The loop yields trace events as it goes and, last, ("final", result) where resul
 should fall back to the rule-based planner.
 """
 
+import asyncio
+import inspect
 import json
 import re
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from pydantic import ValidationError
 
-from app.contracts import ComposeOut, errors_text, schema_text
-from app.llm import BadJSON, LLMClient, LLMError, extract_json
-from app.schemas import Candidate, Issue, Plan, Preferences
-from app.tools import planning
+from app import prompts
+from app.contracts import (
+    Candidate,
+    ComposeOut,
+    Issue,
+    Plan,
+    Preferences,
+    errors_text,
+    schema_text,
+)
+from app.core.llm import BadJSON, LLMClient, LLMError, extract_json
+from app.tools import explore, planning
 from app.tools.preferences import fmt_money
 
-PROMPT = (Path(__file__).parent / "prompts" / "planner.txt").read_text()
+PROMPT = prompts.load("planner")
 SYSTEM = PROMPT + "\n\nThe JSON inside <final> must match this JSON Schema exactly:\n" + schema_text(ComposeOut)
 
 TOOLS = {
@@ -32,7 +41,12 @@ TOOLS = {
     "getFoodOptions": "Looking at places to eat",
     "estimateCost": "Adding up cost and time",
     "validatePlan": "Checking the draft",
+    "findNearby": "Searching the map wider",
+    "searchWeb": "Searching the web",
+    "addPlaces": "Putting found places on the map",
+    "getPlaceSummary": "Reading what the place is about",
 }
+EXPLORE = {"findNearby", "searchWeb", "addPlaces", "getPlaceSummary"}
 _TOOL = re.compile(r"<tool\s+name\s*=\s*[\"']?([A-Za-z_]+)[\"']?\s*>(.*?)(?:</tool>|$)", re.S)
 _FINAL = re.compile(r"<final>(.*?)(?:</final>|$)", re.S)
 _THOUGHT = re.compile(r"<thought>(.*?)</thought>", re.S)
@@ -90,11 +104,64 @@ def _ms(t0: float) -> int:
 # ---------- the tools the planner can call ----------
 
 class Toolbox:
-    def __init__(self, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str):
+    def __init__(self, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str,
+                 kit: explore.Kit | None = None):
         self.prefs, self.weather, self.city = prefs, weather, city
-        self.candidates = candidates
+        self.candidates = candidates          # the orchestrator's own list: places added here reach the plan
         self.by_id = {c.id: c for c in candidates}
         self.wd = planning.weekday(prefs)
+        self.kit = kit
+        self.added = 0
+
+    def _add(self, found: list[Candidate]) -> list[Candidate]:
+        new = [c for c in found if c.id not in self.by_id]
+        for c in new:
+            self.candidates.append(c)
+            self.by_id[c.id] = c
+        self.added += len(new)
+        return new
+
+    def _known(self) -> set[str]:
+        return set(self.by_id) | {c.name.lower() for c in self.candidates}
+
+    # ---- tools that go back out for more context ----
+
+    async def findNearby(self, interest: str = "", radius_km: float = 8, **_) -> str:
+        interest = str(interest or "").lower().strip()
+        if not interest:
+            return "Name the interest to search for, for example {\"interest\": \"spiritual\"}."
+        new = self._add(await explore.find_nearby(self.kit, interest, radius_km, self.prefs.vegetarian, self._known()))
+        if not new:
+            return f"No new {interest} places on the map within {radius_km} km. Try searchWeb for named places."
+        return f"{len(new)} new {interest} places added:\n" + self._rows(new)
+
+    async def searchWeb(self, query: str = "", **_) -> str:
+        out = await explore.search_web(self.kit, query)
+        if "error" in out:
+            return out["error"]
+        pages = "\n".join(f"- {p['title']}: {p['excerpt']}" for p in out["pages"]) or "- no pages"
+        names = ", ".join(out["names"]) or "none found"
+        return (f"Searched \"{out['query']}\".\n{pages}\nPlace names in those pages: {names}\n"
+                "Use addPlaces with the names that fit to put them on the map.")
+
+    async def addPlaces(self, names=None, interest: str = "", **_) -> str:
+        rows = names if isinstance(names, list) else ([names] if isinstance(names, str) and names else [])
+        rows = rows or self.kit.found_names
+        if not rows:
+            return "Give names, for example {\"names\": [\"Kashi Vishwanath Temple\"], \"interest\": \"spiritual\"}."
+        found = await explore.add_places(self.kit, rows, str(interest or "").lower().strip(), self._known())
+        new = self._add(found)
+        if not new:
+            return "None of those names could be placed near the city. Plan with the places you have."
+        return f"{len(new)} places added:\n" + self._rows(new)
+
+    async def getPlaceSummary(self, name: str = "", **_) -> str:
+        name = str(name or self.city).strip()[:80]
+        info = await explore.place_summary(name, self.kit.http)
+        if not info.get("summary"):
+            return f"No summary found for {name}."
+        known = ", ".join(info.get("known_for") or []) or "nothing specific"
+        return f"{info['title']}: {info['summary'][:500]}\nKnown for: {known}."
 
     def _rows(self, items: list[Candidate]) -> str:
         return planning.candidate_table(items[:15], self.prefs.currency, self.wd) or "none"
@@ -152,12 +219,20 @@ class Toolbox:
             return "OK: within budget, time and every constraint."
         return "\n".join(f"- {i.severity}: {i.message}" for i in issues)
 
-    def call(self, name: str, args: dict) -> str:
+    async def call(self, name: str, args: dict, seconds: float = 10.0) -> str:
         fn = getattr(self, name, None) if name in TOOLS else None
+        if name in EXPLORE and self.kit is None:
+            fn = None
         if fn is None:
-            return f"There is no tool called {name}. Tools: {', '.join(TOOLS)}."
+            names = [t for t in TOOLS if t not in EXPLORE or self.kit is not None]
+            return f"There is no tool called {name}. Tools: {', '.join(names)}."
         try:
-            return fn(**{k: v for k, v in (args or {}).items() if isinstance(k, str)})
+            result = fn(**{k: v for k, v in (args or {}).items() if isinstance(k, str)})
+            if inspect.isawaitable(result):
+                result = await asyncio.wait_for(result, timeout=max(1.0, seconds))
+            return result
+        except asyncio.TimeoutError:
+            return f"{name} took too long. Plan with what you have."
         except Exception as exc:   # a tool must never crash the loop: tell the model and go on
             return f"{name} failed ({exc.__class__.__name__}). Try other arguments or send <final>."
 
@@ -174,12 +249,18 @@ class Result:
 
 async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], weather: dict, city: str, *,
               persona: str = "", change: str = "", on_screen: list[str] | None = None, options: int = 1,
-              max_steps: int = 5, max_tools: int = 3, deadline: float | None = None, max_tokens: int = 1800,
-              label: str = "Planning with tools"):
-    box = Toolbox(prefs, candidates, weather, city)
+              max_steps: int = 5, max_tools: int = 3, retries: int = 2, deadline: float | None = None, max_tokens: int = 1800,
+              label: str = "Planning with tools", kit: explore.Kit | None = None, report: str = ""):
+    box = Toolbox(prefs, candidates, weather, city, kit)
     n = 1 if change else max(1, min(options, 3))
     context = planning.compose_input(prefs, candidates, weather, change, on_screen)
-    context += f"\nOptions to make: {n}."
+    if report:
+        context = report + "\n\n" + context
+    if kit is None:
+        context += "\nOnly getActivityOptions, getFoodOptions, estimateCost and validatePlan are available now."
+    context += f"\nOptions to make: {n}. Tool calls you may use: {max_tools}."
+    if kit is not None and kit.searches_left:
+        context += f" Web searches you may use: {kit.searches_left}."
     system = (persona + "\n\n" if persona else "") + SYSTEM
     messages = [{"role": "system", "content": system}, {"role": "user", "content": context}]
     deadline = deadline or (time.perf_counter() + 30)
@@ -188,7 +269,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
     t0 = time.perf_counter()
     tools_used, seen, empties, fixes, steps = 0, set(), 0, 0, 0
     nudged = False
-    contract_fixes = 0
+    contract_fixes = check_fixes = 0
     while True:
         if steps >= max_steps:
             yield _step("repair", f"Still not right after {fixes} fixes", "fallback",
@@ -238,7 +319,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
             tid = f"tool{tools_used}"
             t1 = time.perf_counter()
             yield _step(tid, TOOLS.get(turn.name, turn.name), "running", turn.thought, tool=turn.name)
-            result = box.call(turn.name, turn.args)
+            result = await box.call(turn.name, turn.args, seconds=deadline - time.perf_counter() - 6)
             first = result.splitlines()[0][:140] if result else ""
             yield _step(tid, TOOLS.get(turn.name, turn.name), "done", first, _ms(t1), turn.name)
             messages.append({"role": "user",
@@ -255,7 +336,7 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         if data is None:
             fixes += 1
             contract_fixes += 1
-            if contract_fixes > 2:   # never more than two retries for a broken answer
+            if contract_fixes > retries:   # a broken answer gets the layer's retries (PLANNER_RETRIES), no more
                 yield _step("draft", label, "fallback", f"The plan format was still broken ({problem}). "
                             "Switching to the rule-based planner.", _ms(t0), "planner")
                 yield ("final", None)
@@ -291,6 +372,12 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
             return
         yield _step(cid, clabel, "failed", "; ".join(e.message for e in errors[:3]), _ms(t1), "validatePlan")
         fixes += 1
+        check_fixes += 1
+        if check_fixes > retries:   # a planner that can't pass the checks after its retries hands over in time
+            yield _step("draft", label, "fallback", f"The plan still broke the checks after {retries} "
+                        f"retr{'y' if retries == 1 else 'ies'}. Switching to the rule-based planner.", _ms(t0), "planner")
+            yield ("final", None)
+            return
         if steps >= max_steps:
             continue   # the cap check at the top reports the fallback
         yield _step(f"revise{fixes}", "Fixing the plan", "running",

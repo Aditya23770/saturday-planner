@@ -238,6 +238,25 @@
           `stops ${money(p.total_cost, cur)}`].filter(Boolean).join(", ") + "." }),
         tr.note && el("p", { class: "hint", text: tr.note })));
     }
+    if (p.journey) {
+      const j = p.journey, way = { flight: "Fly", train: "Train", bus: "Bus", car: "Drive" };
+      const others = (j.others || []).map((o) => `${way[o.mode]} about ${dur(o.minutes)}, ${money(o.fare_low, cur)} to ${money(o.fare_high, cur)} each way`);
+      card.append(el("div", { class: "drive journey" },
+        el("p", {}, el("strong", { text: `${way[j.mode]} from ${j.origin}, about ${dur(j.minutes)} door to door` }),
+          j.from_hub ? ` ${j.from_hub}${j.to_hub ? ` to ${j.to_hub}` : ""}.` : ""),
+        el("p", { class: "drive-costs", text: `About ${money(j.fare_low, cur)} to ${money(j.fare_high, cur)} a person each way, ${money(j.round_trip_total, cur)} there and back for everyone.` }),
+        j.why && el("p", { class: "hint", text: j.why }),
+        others.length ? el("p", { class: "hint", text: `Other ways: ${others.join("; ")}.` }) : null,
+        j.note && el("p", { class: "hint", text: j.note })));
+    }
+    if (p.stay) {
+      const st = p.stay;
+      card.append(el("div", { class: "drive stay" },
+        el("p", {}, el("strong", { text: `Stay: ${st.name}` }), st.area ? `, ${st.area}` : "",
+          st.km_to_stops != null ? `, ${st.km_to_stops} km from the stops.` : "."),
+        el("p", { class: "drive-costs", text: `About ${money(st.per_night, cur)} a night, ${money(st.total, cur)} for ${st.nights} night${st.nights > 1 ? "s" : ""}.` }),
+        st.note && el("p", { class: "hint", text: st.note })));
+    }
     card.append(stopList(p, cur, readOnly, e, onChange));
     (p.extra_days || []).forEach((d) => card.append(el("section", { class: "day-two" },
       d.day_label && el("p", { class: "when", text: d.day_label + (d.weather_note ? `. ${d.weather_note}` : "") }),
@@ -264,6 +283,12 @@
     const keep = readOnly ? null : el("button", { type: "button", class: "pill", text: "Save", onclick: (ev) => {
       savePlan(e, firstAsk || t.ask || ""); ev.target.textContent = "Saved"; ev.target.disabled = true;
     } });
+    if (!readOnly && (e.nudges || []).length && p === (e.options || [e.plan])[0]) {
+      // a "what if": one change the person could make for a better plan; a tap sends it as their next message
+      card.append(el("div", { class: "whatif" }, el("p", { class: "whatif-title", text: "What if" }),
+        e.nudges.map((n) => el("button", { type: "button", class: "pill whatif-pill", text: n.text,
+          onclick: () => send(n.fresh ? { text: n.ask, previous: null } : { text: n.ask }, n.ask) }))));
+    }
     card.append(el("div", { class: "suggest" }, keep, share, cal,
       readOnly || p.trip ? [] : (config.quick_edits || []).map((q) => el("button", { type: "button", class: "pill", text: q, onclick: () => send({ text: q }, q) }))));
     if (!readOnly) {
@@ -458,7 +483,7 @@
   async function send(fields, shown) {
     if (busy && controller) controller.abort();
     controller = new AbortController(); busy = true; note("");
-    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-4), avoid: loadAvoid() };
+    const body = { ...readForm(), text: "", previous, ...fields, history: history.slice(-6), avoid: loadAvoid() };
     history.push({ role: "user", text: (fields.text || shown || "").slice(0, 400) });
     const t = newTurn(shown || fields.text);
     t.ask = body.text;

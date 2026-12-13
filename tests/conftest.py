@@ -5,8 +5,6 @@ import json
 import httpx
 import pytest
 
-from app.config import Settings
-
 OVERPASS_ELEMENTS = [
     {"type": "node", "id": 1, "lat": 12.9763, "lon": 77.5929,
      "tags": {"name": "Cubbon Park", "leisure": "park", "opening_hours": "06:00-18:00", "website": "https://x.test"}},
@@ -136,16 +134,18 @@ class FakeLLM:
 
 @pytest.fixture
 def world():
-    from app.tools import events, places
+    from app.tools import events, explore, places
     places._CACHE.clear()
     events._CACHE.clear()
+    explore._CACHE.clear()
     return World()
 
 
 @pytest.fixture
 def settings():
     from dataclasses import replace
-    from app.config import load_settings
+
+    from app.core.config import load_settings
     return replace(load_settings(), llm_base_url="https://llm.test/v1", llm_model="test-model", llm_api_key="k",
                    llm_timeout=5, search_api_key="", firecrawl_api_key="fc", rate_limit_per_minute=100,
                    rate_limit_per_day=1000, places_timeout_s=3, events_timeout_s=3, events_soft_deadline_s=3)
