@@ -582,8 +582,11 @@ async def run(llm: LLMClient, prefs: Preferences, candidates: list[Candidate], w
         day_errors = _day_problems(data, prefs, box.by_id, weather, city, days) if days > 1 and not change else []
         if keep and days > 1:   # a follow-up that names some days leaves the other days as they were
             day_errors = day_errors + kept_day_problems(data, keep, box.by_id)
-        if not errors and day_errors and check_fixes >= retries:
-            day_errors = []   # day 1 is good; the days that still fail are rebuilt from the places left
+        if not errors and day_errors and (check_fixes >= retries or steps >= max_steps
+                                          or time.perf_counter() > deadline - 20):
+            # day 1 is good and there's no room for another fix: keep the planner's days; each later day that
+            # still fails is checked again on its own and rebuilt from the places left, not the whole trip
+            day_errors = []
         if not errors and day_errors:
             errors = day_errors
         elif not errors:

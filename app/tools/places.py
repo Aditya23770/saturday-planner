@@ -204,11 +204,14 @@ async def osm_places(lat: float, lon: float, interests: list[str], vegetarian: b
     if cached and time.time() - cached[0] < CACHE_SECONDS:
         elements = cached[1]
     else:
+        began = time.monotonic()
         try:
             elements = await _fetch_overpass(query, http, min(timeout, OVERPASS_TIMEOUT))
         except Exception:
-            # Overpass is often at capacity: fall back to Nominatim's search, a few polite calls
-            elements = await _fetch_nominatim(lat, lon, radius, interests, vegetarian, http, wide=days > 1)
+            # Overpass is often at capacity: fall back to Nominatim's search, a few polite calls, stopping in
+            # time to hand back what it found rather than being cut off with nothing
+            elements = await _fetch_nominatim(lat, lon, radius, interests, vegetarian, http, wide=days > 1,
+                                              until=began + timeout - 1.5)
         _CACHE[key] = (time.time(), elements)
     centre = (lat, lon)
     best: dict[str, tuple[float, Candidate]] = {}
@@ -268,7 +271,7 @@ async def _fetch_overpass(query: str, http: httpx.AsyncClient, timeout: float = 
 
 
 async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[str], vegetarian: bool,
-                           http: httpx.AsyncClient, wide: bool = False) -> list[dict]:
+                           http: httpx.AsyncClient, wide: bool = False, until: float | None = None) -> list[dict]:
     """Search a box around the point for each kind of place, one call a second as Nominatim asks.
     Rows come back shaped like Overpass elements, so the rest of the tool reads them the same way."""
     # what they asked for first, then food; the vegetarian check happens later on the tags
@@ -278,10 +281,13 @@ async def _fetch_nominatim(lat: float, lon: float, radius: int, interests: list[
     box = f"{lon - d_lon},{lat + d_lat},{lon + d_lon},{lat - d_lat}"
     out: list[dict] = []
     for i, term in enumerate(terms):
+        if until is not None and time.monotonic() + (1.05 if i else 0) + 1.0 > until:
+            break   # out of time: keep what the earlier searches found
         if i:
             await asyncio.sleep(1.05)
+        wait = 3.0 if until is None else max(1.0, min(3.0, until - time.monotonic()))
         try:
-            r = await http.get(NOMINATIM, headers={"User-Agent": USER_AGENT}, timeout=3, params={
+            r = await http.get(NOMINATIM, headers={"User-Agent": USER_AGENT}, timeout=wait, params={
                 "q": term, "format": "jsonv2", "limit": 30, "bounded": 1, "viewbox": box,
                 "extratags": 1, "addressdetails": 1})
             r.raise_for_status()

@@ -1199,7 +1199,7 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
             continue
         plan = planning.rule_plan(dp, candidates, wx, city, exclude=used)
         if len(plan.stops) < 2:   # repeat a good meal before giving up on a day
-            food_ids = {c.id for c in candidates if c.kind == "food"}
+            food_ids = {c.id for c in candidates if c.kind == "food" and c.source != "general idea"}
             plan = planning.rule_plan(dp, candidates, wx, city, exclude=used - food_ids)
         # an interest the earlier days already covered may have nothing new left; that is fine on a later day
         lighter = False
@@ -1209,7 +1209,7 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
             logger.info("day %d: no full day from the places left, so a lighter day", i)
             rest = dp.model_copy(deep=True)
             rest.hours = max(2.0, round(dp.hours / 2, 1))
-            again = used - {c.id for c in candidates if c.kind == "food"}
+            again = used - {c.id for c in candidates if c.kind == "food" and c.source != "general idea"}
             for wants in (rest.interests, []):
                 rest.interests = list(wants)
                 plan = _lighten(planning.rule_plan(rest, candidates, wx, city, exclude=again), rest, by_id, city)
@@ -1219,6 +1219,11 @@ def _more_days(first: Plan, prefs: Preferences, candidates: list[Candidate], by_
             if _day_broken(plan, rest, by_id, wx, least=1):
                 logger.info("day %d: still nothing that fits (%d stops; %s), so the day stays free", i, len(plan.stops),
                             "; ".join(x.code for x in planning.validate(plan, rest, by_id, wx) if x.severity == "error"))
+                # the day is still shown, so the trip has every day asked for
+                out.append(Plan(title=f"Day {i}: A free day", day_label=dp.day_label, composed_by="rules",
+                                weather_note=wx["text"] if wx.get("known") else "",
+                                summary="Nothing new is left nearby that fits, so this day is yours: rest, wander, or go"
+                                        " back to a favourite from the earlier days. Ask me for ideas for it."))
                 continue
             dp, lighter = rest, True
         plan = planning.time_specials(plan, dp, city, sun.times(loc["lat"], loc["lon"], d, offset), by_id, wx)
