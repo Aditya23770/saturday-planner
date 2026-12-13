@@ -34,6 +34,11 @@ def _lower(value: Any) -> Any:
     return value.strip().lower() if isinstance(value, str) else value
 
 
+def _trip_kind(value: Any) -> Any:
+    """Keep the three trip kinds the app plans; any other label (week, trip, multi_day) means no hint."""
+    return value if value in (None, "city", "day_trip", "weekend") else None
+
+
 def _blank_none(value: Any) -> Any:
     return None if isinstance(value, str) and value.strip().lower() in ("", "null", "none", "unknown") else value
 
@@ -198,7 +203,8 @@ class RouterOut(Contract):
     other_constraints: Annotated[StrList, BeforeValidator(_cap(6))] = []
     search_queries: Annotated[StrList, BeforeValidator(_cap(2))] = []
     web_pages: Annotated[int | None, Field(ge=0, le=3)] = None
-    trip: Annotated[Literal["city", "day_trip", "weekend"] | None, BeforeValidator(_lower), BeforeValidator(_blank_none)] = None
+    trip: Annotated[Literal["city", "day_trip", "weekend"] | None, BeforeValidator(_trip_kind), BeforeValidator(_lower),
+                    BeforeValidator(_blank_none)] = None
     days: Annotated[int | None, Field(ge=1, le=14)] = None
     moods: Annotated[StrList, BeforeValidator(_cap(3))] = []
     ask: Annotated[list[AskOut], BeforeValidator(_list), BeforeValidator(_cap(3))] = []

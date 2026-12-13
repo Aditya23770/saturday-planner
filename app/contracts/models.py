@@ -93,6 +93,7 @@ class Preferences(BaseModel):
     sun_event: str = ""          # "sunrise" or "sunset" when they want to catch one
     origin: str = ""             # the home city they travel from, for a trip away ("from Delhi")
     travel_mode: str = ""       # flight, train, bus or car, when they chose how to get there
+    budget_assumed: bool = False  # no budget given (or "not sure"), so we picked a typical one for the place
 
 
 class Question(BaseModel):
