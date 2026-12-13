@@ -22,10 +22,12 @@ def test_clean_drops_images_and_links_but_keeps_words():
 def test_trip_queries_need_a_trip_away():
     p = Preferences(city="Kuala Lumpur", plan_type="trip_away", days=7, date="2027-02-06", request="x")
     q = research.trip_queries(p, "Bangalore", "Kuala Lumpur")
-    assert q and "from Bangalore" in q[0] and "February 2027" in q[0]
+    assert len(q) == 2 and "Bangalore to Kuala Lumpur" in q[0] and "February 2027" in q[0]
+    assert "per night" in q[1] and "Kuala Lumpur" in q[1]
     assert research.trip_queries(Preferences(city="Bangalore", plan_type="outing"), "", "Bangalore") == []
     p.travel_queries = ["bangalore to kuala lumpur flights february"]
-    assert research.trip_queries(p, "Bangalore", "Kuala Lumpur") == p.travel_queries
+    q = research.trip_queries(p, "Bangalore", "Kuala Lumpur")
+    assert q[0] == p.travel_queries[0] and "per night" in q[1]
 
 
 def test_scrape_search_asks_firecrawl_to_scrape_every_result():

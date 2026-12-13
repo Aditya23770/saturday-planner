@@ -34,3 +34,13 @@ def test_rupee_signs_and_mode_words_are_normalised():
     })
     assert [(f.mode, f.currency) for f in out.fares] == [("train", "INR"), ("flight", "INR")]
     assert out.stay_per_night.currency == "INR"
+
+
+def test_several_from_prices_for_one_mode_make_a_range():
+    from app.tools import research
+    out = ResearchOut.model_validate({"fares": [
+        {"mode": "flight", "low": 4999, "currency": "INR", "url": "https://example.com/a"},
+        {"mode": "flight", "low": 3486, "currency": "INR", "url": "https://example.com/a"},
+        {"mode": "flight", "low": 2500, "currency": "INR", "url": "https://example.com/b"}]})
+    assert research.fare_check(out, "flight", "INR", 4210, 7020)[:2] == (2500, 4999)
+    assert research.fare_check(out, "train", "INR", 1640, 2220) is None
