@@ -309,7 +309,7 @@ def test_a_correction_row_that_makes_no_sense_never_breaks_the_plan():
 
 
 def test_a_web_search_gets_its_own_longer_time_limit_from_the_env(monkeypatch):
-    # a planner web search reads its pages too, so 8 seconds cut it off; it now gets WEB_SEARCH_TIMEOUT_S (30)
+    # a planner web search reads its pages too, so 8 seconds cut it off; it now gets WEB_SEARCH_TIMEOUT_S (60)
     import httpx as _httpx
     from app.core.config import load_settings
     from app.tools import explore as _explore
@@ -321,7 +321,7 @@ def test_a_web_search_gets_its_own_longer_time_limit_from_the_env(monkeypatch):
     kit = _explore.Kit(http=_httpx.AsyncClient(transport=_httpx.MockTransport(handler)), city="Bangkok",
                        lat=13.75, lon=100.5, currency="INR", firecrawl_key="k", searches_left=1)
     asyncio.run(_explore.search_web(kit, "adventure sports"))
-    assert kit.timeout == 8.0 and seen == [(30.0, 29000)]
+    assert kit.timeout == 8.0 and seen == [(60.0, 59000)]
     monkeypatch.setenv("WEB_SEARCH_TIMEOUT_S", "45")
     assert load_settings().web_search_timeout_s == 45
     monkeypatch.setenv("WEB_SEARCH_TIMEOUT_S", "500")

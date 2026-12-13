@@ -66,7 +66,7 @@ class Kit:
     nearby_km: float = 15             # widest findNearby search
     adds_left: int = 5                # places addPlaces may still look up (Nominatim asks for 1 a second)
     timeout: float = 8.0
-    search_timeout: float = 30.0     # a web search reads its pages too, so it gets longer
+    search_timeout: float = 60.0     # a web search reads its pages too, so it gets longer
     found_names: list[str] = field(default_factory=list)   # names the last searchWeb turned up
     last_kind: str = ""
     seen_urls: set[str] = field(default_factory=set)        # pages a search read, so an idea can cite one
