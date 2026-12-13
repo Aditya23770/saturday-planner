@@ -59,3 +59,21 @@ test("applyStory lays the writer's words over the plan and keeps the planner's w
   assert.equal(plan.stops[0].why, "old x", "the original plan is not changed in place");
   assert.equal(L.applyStory(plan, null), plan);
 });
+
+test("anything typed or tapped is enough to send", () => {
+  assert.equal(L.canSend({ text: "" }), false);
+  assert.equal(L.canSend({ moods: ["sunrise_views"] }), true);
+  assert.equal(L.canSend({ occasion: "date" }), true);
+  assert.equal(L.canSend({ lat: 12.9 }), true);
+  assert.equal(L.canSend({ budget: 0 }), true);
+  assert.equal(L.canSend({ constraints: ["vegetarian"] }), true);
+  assert.equal(L.canSend({ budget: null, moods: [], interests: [] }), false);
+});
+
+test("a tap-only message reads as what was tapped", () => {
+  assert.equal(L.sentLine({ moods: ["sunrise_views"] }, { sunrise_views: "Sunrise and views" }), "Sunrise and views");
+  assert.equal(L.sentLine({ occasion: "date", moods: ["slow_reset"], lat: 1 }, { slow_reset: "Slow and quiet" }), "Date, Slow and quiet, near me");
+  assert.equal(L.sentLine({ city: "Pune", budget: 2000 }), "Pune, 2000");
+  assert.equal(L.sentLine({ text: "hello", moods: ["x"] }), "hello");
+  assert.equal(L.sentLine({}), "Plan my day");
+});

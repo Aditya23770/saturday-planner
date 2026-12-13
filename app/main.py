@@ -187,7 +187,7 @@ async def plan(req: PlanRequest, request: Request):
     settings = load_settings()
     if (limited := await _over_limit(request)) is not None:
         return limited
-    if not (req.text.strip() or req.city or req.interests or req.mood or req.answers):
+    if not req.has_input():
         return JSONResponse({"error": "Tell me a little about your day first."}, status_code=400)
 
     async def stream():

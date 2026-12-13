@@ -96,6 +96,7 @@ python scripts/run_evals.py           # guardrail routing and plan checks, offli
 python scripts/run_evals.py --url https://saturday-planner-pi.vercel.app   # the same cases against a live deploy
 python scripts/regression.py          # 35-question regression set, offline
 node --test tests/frontend/*.test.mjs    # page logic, wiring and quick-question tests
+QA_BASE=http://localhost:8000 node tests/e2e/qa.mjs   # clicks through the real page against a running server (npm i -D jsdom)
 python scripts/regression.py --url https://saturday-planner-pi.vercel.app --json report.json   # live, paced under the rate limit
 ```
 

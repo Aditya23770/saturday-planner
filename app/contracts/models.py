@@ -27,6 +27,12 @@ class PlanRequest(BaseModel):
     avoid: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=30)  # "not for me" places
     moods: list[Annotated[str, Field(max_length=30)]] = Field(default_factory=list, max_length=4)  # mood chips tapped
 
+    def has_input(self) -> bool:
+        """Anything typed or tapped is enough to start: words, a mood, what it's for, a location or a detail."""
+        return bool(self.text.strip() or self.city.strip() or self.interests or self.constraints or self.mood.strip()
+                    or self.moods or self.occasion.strip() or self.answers or self.lat is not None
+                    or self.day.strip() or self.available_time.strip() or self.start_time.strip() or self.budget is not None)
+
     @field_validator("interests", "constraints")
     @classmethod
     def _clean(cls, items: list[str]) -> list[str]:
