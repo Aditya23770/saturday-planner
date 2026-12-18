@@ -20,7 +20,10 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          # Never below 22.24.0 (Node.js December 2026 security release),
+          # and always fetch the newest 22.x instead of an older cached runner copy.
+          node-version: ">=22.24.0 <23"
+          check-latest: true
       - run: pip install -r requirements-dev.txt
       - name: Server tests
         run: python -m pytest -q
