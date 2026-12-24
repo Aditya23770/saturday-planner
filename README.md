@@ -4,7 +4,7 @@ A small agent that plans a realistic day out. You type something like "Pune, Sat
 
 It started as my take on the "Perfect Saturday Planner" agent brief (plan a Saturday from city, budget, time, mood and constraints, using real tools and showing the reasoning), and I kept building it as a personal project.
 
-Live: https://saturday-planner-pi.vercel.app
+Live: https://saunter.aditya.wiki
 
 ## What it does
 
