@@ -1,7 +1,7 @@
 """The conversational layer: guardrails, help, edits, days, location, rate limits and search spend."""
 
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 
 import httpx
 from fastapi.testclient import TestClient
@@ -55,8 +55,11 @@ def test_partial_scope_plans_and_says_what_was_left_out(settings, world):
 
 
 def test_edit_keeps_the_old_plan_and_changes_one_thing(settings, world):
+    today = date.today()   # the app moves a day that has passed, so the old plan needs a Saturday still to come
+    saturday = today + timedelta(days=7 + (5 - today.weekday()) % 7)
     prev = PreviousPlan(prefs={"city": "Bangalore", "budget": 2000, "currency": "INR", "hours": 4,
-                               "start_time": "16:00", "date": "2026-12-19", "day_label": "Saturday 19 Dec",
+                               "start_time": "16:00", "date": saturday.isoformat(),
+                               "day_label": f"Saturday {saturday.day} {saturday:%b}",
                                "interests": ["food", "walks"], "vegetarian": True},
                         stop_ids=["osm-n1", "osm-n3"], stop_names=["Cubbon Park", "Green Leaf Cafe"])
     edited = {"title": "t", "summary": "Swapped the park for books.", "stops": [
@@ -65,7 +68,7 @@ def test_edit_keeps_the_old_plan_and_changes_one_thing(settings, world):
     out = run(PlanRequest(text="swap the park for something indoors", previous=prev), settings, world, fake)
     plan = final_plan(out)
     assert plan["edited"] and plan["prefs"]["city"] == "Bangalore" and plan["prefs"]["vegetarian"]
-    assert plan["prefs"]["date"] == "2026-12-19"
+    assert plan["prefs"]["date"] == saturday.isoformat()
     assert "Change: <user>swap the park" in fake.planner_seen[0] and "osm-n1, osm-n3" in fake.planner_seen[0]
 
 
